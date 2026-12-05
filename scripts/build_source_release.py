@@ -39,7 +39,7 @@ def main():
                       (ROOT/'ctf.py').read_text(encoding='utf-8'), re.MULTILINE)
     if not match:
         raise SystemExit('无法读取版本号')
-    name = 'CTF-Crypto-Lab-' + match.group(1) + '-开源'
+    name = 'CTF-Crypto-Lab-' + match.group(1) + '-source'
     out_dir = ROOT/'release'
     out_dir.mkdir(exist_ok=True)
     out = out_dir/(name+'.zip')

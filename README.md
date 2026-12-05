@@ -53,7 +53,7 @@
 
 ### 方式二：从源码运行（V4 开源包）
 
-解压 `CTF-Crypto-Lab-V4-开源.zip` 后进入包内目录，先安装 Python 3.10+，再执行 `python -m pip install -r requirements.txt`。安装依赖后可双击 `启动(源码).bat`，或使用下面的命令。
+解压 `CTF-Crypto-Lab-V4-source.zip` 后进入包内目录，先安装 Python 3.10+，再执行 `python -m pip install -r requirements.txt`。安装依赖后可双击 `启动(源码).bat`，或使用下面的命令。
 
 开源包包含完整题目材料、源码、题解与 MIT 许可证；不包含 Python 运行环境、个人进度、外部 John/rockyou 资源。
 
@@ -282,8 +282,8 @@ CTF-Crypto-Lab/
 
 ```bash
 python scripts/build_source_release.py
-# → release/CTF-Crypto-Lab-V4-开源.zip
-# → release/CTF-Crypto-Lab-V4-开源.zip.sha256
+# → release/CTF-Crypto-Lab-V4-source.zip
+# → release/CTF-Crypto-Lab-V4-source.zip.sha256
 ```
 
 包内排除 Git 历史、Python 缓存、外部资源路径缓存、个人进度、运行实例与构建产物。题目自带的 SSH 私钥、碰撞样本和加密压缩包属于练习附件，会保留。
