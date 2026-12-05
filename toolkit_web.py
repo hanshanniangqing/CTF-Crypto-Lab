@@ -19,14 +19,14 @@ import time
 import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from labenv import LAB
 
-LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB / "lib"))
 sys.path.insert(0, str(LAB / "tools"))
 
 import ctfk  # noqa: E402
-from webbase import BASE_CSS, JS_HELPERS  # noqa: E402
+from webbase import BASE_CSS, JS_HELPERS, LOGO_URL, brand_logo  # noqa: E402
+from beginner_tools import display_bytes, parse_hex, register as register_beginner_tools
 
 # ======================================================================
 # 输入/输出辅助
@@ -56,21 +56,13 @@ def pint(s, default=None):
 def pbytes(s, is_hex=False):
     s = "" if s is None else str(s)
     if is_hex:
-        return bytes.fromhex(re.sub(r"\s|0x", "", s))
+        return parse_hex(s)
     return s.encode("utf-8", "surrogateescape")
 
 
 def pstr(b):
     """bytes -> 展示文本 (可打印则原文, 否则 hex)"""
-    if isinstance(b, str):
-        return b
-    try:
-        t = b.decode("utf-8")
-        if all(c == "\n" or c == "\t" or 32 <= ord(c) < 0x7f or ord(c) > 0x2000 for c in t):
-            return t
-    except UnicodeDecodeError:
-        pass
-    return b.hex()
+    return b if isinstance(b, str) else display_bytes(b)
 
 
 def big(v):
@@ -178,12 +170,12 @@ def t_hex(f):
         b = pbytes(f.get("data"))
         return ok(b.hex(), [("大写", b.hex().upper())])
     b = pbytes(f.get("data"), is_hex=True)
-    return ok(pstr(b), [("字节数", len(b))])
+    return ok(pstr(b), [("字节数", len(b)), ("Hex", b.hex())])
 
 
 def t_base(f):
     scheme, mode = f.get("scheme", "64"), f.get("mode", "dec")
-    raw = "" if f.get("data") is None else str(f.get("data")).strip()
+    raw = f.get("data") or ""
     if mode == "enc":
         b = pbytes(raw)
         if scheme == "64":
@@ -193,22 +185,40 @@ def t_base(f):
         if scheme == "85":
             return ok(base64.a85encode(b).decode())
         return ok(base64.urlsafe_b64encode(b).decode())
-    if scheme == "64":
-        b = base64.b64decode(raw + "=" * (-len(raw) % 4))
-    elif scheme == "64url":
-        b = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-    elif scheme == "32":
-        b = base64.b32decode(raw + "=" * (-len(raw) % 8))
-    else:
-        b = base64.a85decode(raw)
-    return ok(pstr(b), [("字节数", len(b))])
+    compact = re.sub(r"\s+", "", raw)
+    try:
+        if scheme in ("64", "64url", "32"):
+            alphabet = {"64": r"[A-Za-z0-9+/]", "64url": r"[A-Za-z0-9_-]",
+                        "32": r"[A-Za-z2-7]"}[scheme]
+            if not re.fullmatch(alphabet + "*={0,6}", compact):
+                raise ValueError("字符不属于所选编码")
+            width = 8 if scheme == "32" else 4
+            unpadded = compact.rstrip("=")
+            padded = unpadded + "=" * (-len(unpadded) % width)
+            if "=" in compact and compact != padded:
+                raise ValueError("末尾的 = 填充不正确")
+            if scheme == "32":
+                b = base64.b32decode(padded, casefold=True)
+            else:
+                b = base64.b64decode(padded, altchars=b"-_" if scheme == "64url" else None,
+                                     validate=True)
+        else:
+            b = base64.a85decode(compact, adobe=compact.startswith("<~"))
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("无法解码，请检查 Base 类型、字符和末尾填充") from exc
+    return ok(pstr(b), [("字节数", len(b)), ("Hex", b.hex())])
 
 
 def t_url(f):
-    from urllib.parse import unquote
-    s = str(f.get("data") or "")
-    d = unquote(s)
-    return ok(d, [("变化", "无" if d == s else "已解码")])
+    s = f.get("data") or ""
+    form = f.get("variant") == "form"
+    if f.get("mode") == "enc":
+        encoder = urllib.parse.quote_plus if form else urllib.parse.quote
+        return ok(encoder(s, safe=""))
+    if re.search(r"%(?![0-9a-fA-F]{2})", s):
+        raise ValueError("百分号后应有两位 Hex，例如 %20")
+    raw = urllib.parse.unquote_to_bytes(s.replace("+", " ") if form else s)
+    return ok(pstr(raw), [("字节数", len(raw)), ("Hex", raw.hex())])
 
 
 def t_caesar(f):
@@ -575,13 +585,20 @@ def _variants(w: bytes):
 
 def t_hash(f):
     data = pbytes(f.get("data"), f.get("is_hex") == "1")
-    return ok("\n".join([
-        "md5    " + hashlib.md5(data).hexdigest(),
-        "sha1   " + hashlib.sha1(data).hexdigest(),
-        "sha256 " + hashlib.sha256(data).hexdigest(),
-        "sha512 " + hashlib.sha512(data).hexdigest(),
-        "crc32  " + format(zlib.crc32(data), "08x"),
-    ]), [("输入长度", f"{len(data)} 字节")])
+    digests = {name: hashlib.new(name, data).hexdigest() for name in ("md5", "sha1", "sha256", "sha512")}
+    digests["crc32"] = format(zlib.crc32(data), "08x")
+    algo = f.get("algo") or "all"
+    extras = [("输入长度", f"{len(data)} 字节")]
+    expected = re.sub(r"\s+", "", f.get("expected") or "").lower()
+    if expected:
+        if algo == "all":
+            raise ValueError("校验预期摘要时，请选择具体算法")
+        digest = digests[algo]
+        if len(expected) != len(digest) or re.fullmatch(r"[0-9a-f]+", expected) is None:
+            raise ValueError(f"{algo.upper()} 摘要应包含 {len(digest)} 个 Hex 字符")
+        extras.append(("摘要校验", "匹配" if expected == digest else "不匹配"))
+    value = "\n".join(f"{name:<7}{digest}" for name, digest in digests.items()) if algo == "all" else digests[algo]
+    return ok(value, extras, ["按所选格式读取输入字节。", "按选定算法计算摘要；校验时比较完整摘要。"])
 
 
 def t_hash_crack(f):
@@ -670,7 +687,19 @@ def t_nt(f):
         return ok(big(math.gcd(pint(a), pint(b))))
     if op == "lcm":
         x, y = pint(a), pint(b)
-        return ok(big(abs(x * y) // math.gcd(x, y)))
+        return ok(big(math.lcm(x, y)))
+    if op == "mod":
+        modulus = pint(b)
+        if modulus <= 0:
+            raise ValueError("模数 b 必须是正整数")
+        values = _split_ints(a)
+        if not values:
+            raise ValueError("请在 a 中填入至少一个整数")
+        if len(values) > 4096:
+            raise ValueError("每次最多对 4096 个整数取余")
+        return ok(" ".join(str(value % modulus) for value in values),
+                  [("模数", modulus), ("整数个数", len(values))],
+                  ["用同一个模数计算各整数的余数，保持原始顺序。"])
     if op == "modinv":
         return ok(big(ctfk.modinv(pint(a), pint(b))))
     if op == "iroot":
@@ -1022,8 +1051,10 @@ TOOLS = [
                                        ("32", "Base32"), ("85", "Ascii85")], "64"),
                 F("data", "数据", type="textarea", rows=6)],
      "fn": t_base},
-    {"id": "url", "group": "编码", "name": "URL 解码", "desc": "%xx 百分号编码还原",
-     "fields": [F("data", "数据", type="textarea", rows=4)], "fn": t_url},
+    {"id": "url", "group": "编码", "name": "URL 编解码", "desc": "百分号编码与表单参数转换",
+     "fields": [SEL("mode", "方向", [("dec", "解码"), ("enc", "编码")], "dec"),
+                SEL("variant", "规则", [("url", "普通百分号编码"), ("form", "表单参数（空格 ↔ +）")], "url"),
+                F("data", "数据", type="textarea", rows=4)], "fn": t_url},
     {"id": "caesar", "group": "编码", "name": "凯撒移位", "desc": "加密/解密/26 种爆破",
      "fields": [SEL("mode", "模式", [("brute", "爆破 (评分排序)"), ("dec", "解密"), ("enc", "加密")], "brute"),
                 F("shift", "位移", default="3"), F("data", "密文 / 明文", type="textarea", rows=5)],
@@ -1079,9 +1110,14 @@ TOOLS = [
      "fn": t_xor_two},
 
     # ---- 哈希 ----
-    {"id": "hash", "group": "哈希", "name": "哈希计算", "desc": "md5/sha1/sha256/sha512/crc32",
-     "fields": [F("data", "数据", type="textarea", rows=5),
-                SEL("is_hex", "格式", [("0", "文本"), ("1", "Hex")], "0")], "fn": t_hash},
+    {"id": "hash", "group": "哈希", "name": "摘要计算与校验", "desc": "计算或核对文本、Hex、文件的 MD5 / SHA-256 等摘要",
+     "fields": [F("data", "输入数据", type="textarea", rows=5, file=True,
+                  help="文本空格和换行会参与计算；文件按原始字节读取。"),
+                SEL("is_hex", "格式", [("0", "UTF-8 文本"), ("1", "Hex 字节")], "0"),
+                SEL("algo", "算法", [("all", "全部算法"), ("md5", "MD5"), ("sha1", "SHA-1"),
+                                   ("sha256", "SHA-256"), ("sha512", "SHA-512"), ("crc32", "CRC32")], "all"),
+                F("expected", "预期摘要（可选）", help="选择具体算法后，可粘贴完整 Hex 摘要进行校验。")],
+     "fn": t_hash},
     {"id": "hash-crack", "group": "哈希", "name": "字典破解哈希", "desc": "rockyou + 规则变形",
      "fields": [F("hash", "目标哈希 (hex)", type="textarea", rows=2),
                 SEL("algo", "算法", [("md5", "MD5"), ("sha1", "SHA1"), ("sha256", "SHA256"),
@@ -1103,11 +1139,13 @@ TOOLS = [
     # ---- 数论 / RSA ----
     {"id": "nt", "group": "数论/RSA", "name": "数论工具", "desc": "gcd/modinv/分解/开根/进制转换",
      "fields": [SEL("op", "操作", [("gcd", "gcd(a,b)"), ("lcm", "lcm(a,b)"),
-                                   ("modinv", "a⁻¹ mod b"), ("iroot", "⌊a^(1/b)⌋"),
+                                   ("mod", "批量取余 a mod b"),
+                                   ("modinv", "a⁻¹ mod b"), ("iroot", "整数开根 ⌊a^(1/b)⌋"),
                                    ("is_prime", "素性检测 a"), ("factorint", "分解 a"),
                                    ("powmod", "a^b mod c"), ("bytes2int", "bytes → int"),
                                    ("int2bytes", "int → bytes")], "gcd"),
-                F("a", "a"), F("b", "b"), F("c", "c (powmod)")], "fn": t_nt},
+                F("a", "a", type="textarea", rows=3, help="批量取余支持空格、逗号或换行分隔整数。"),
+                F("b", "b", help="批量取余时为正整数模数。"), F("c", "c（仅模幂）")], "fn": t_nt},
     {"id": "rsa-basic", "group": "数论/RSA", "name": "RSA 解密", "desc": "已知 p,q,e,c 求明文",
      "fields": [F("p", "p"), F("q", "q"), F("e", "e", default="65537"),
                 F("c", "c", type="textarea", rows=2)], "fn": t_rsa_basic},
@@ -1181,10 +1219,31 @@ TOOLS = [
                 F("s", "目标和 s")], "fn": t_knapsack},
 ]
 
-from beginner_tools import register as register_beginner_tools
 from tool_guides import guide as tool_guide
 TOOLS.extend(register_beginner_tools(F, SEL))
 TOOL_MAP = {t["id"]: t for t in TOOLS}
+TOOL_KEYWORDS = {
+    "auto": "ctfk.try_decode_layers 多层编码",
+    "caesar": "ctfk.caesar_shift ROT13",
+    "vigenere": "ctfk.vigenere IC",
+    "hill": "ctfk.hill_key_from_knownpt 矩阵",
+    "frequency": "ctfk.chi2_english letter frequency",
+    "xor-manual": "ctfk.xor_bytes 异或",
+    "hash": "哈希 hash SHA256 文件校验 完整性",
+    "nt": "ctfk.modinv ctfk.iroot ctfk.factorint 模逆 整数根",
+    "rsa-broadcast": "ctfk.crt 中国剩余定理",
+    "rsa-wiener": "ctfk.wiener 连分数",
+    "rsa-fermat": "ctfk.fermat_factor 费马分解",
+    "rsa-coppersmith": "ctfk.small_roots 小根",
+    "dlog": "ctfk.pohlig_hellman",
+    "ec": "ctfk.EC",
+    "lcg-params": "ctfk.solve_lcg_params",
+    "lcg-trunc": "ctfk.solve_lcg_truncated",
+    "mt": "ctfk.clone_mt",
+    "hnp": "ctfk.solve_hnp",
+    "len-ext": "ctfk.md5_lenext",
+    "crc-patch": "ctfk.crc32_patch",
+}
 GROUPS = []
 for _t in TOOLS:
     if _t["group"] not in GROUPS:
@@ -1194,7 +1253,8 @@ EXAMPLES = {
     "auto": {"data": "666c61677b6175746f5f6465636f64657d", "is_hex": "0"},
     "caesar": {"mode": "brute", "data": "IODJ{FDHVDU_ZRUNV}", "shift": "3"},
     "vigenere": {"mode": "crack", "data": "RIJVS{...}"},
-    "hash": {"data": "flag{hello}", "is_hex": "0"},
+    "hash": {"data": "hello", "is_hex": "0", "algo": "sha256",
+             "expected": hashlib.sha256(b"hello").hexdigest()},
     "len-ext": {"digest": "79054025255fb1a26e4bc422aef54eb4", "prefix_len": "16",
                 "suffix": ";admin=true"},
     "crc-patch": {"prefix": "Dear admin, please unban user guest.", "is_hex": "0",
@@ -1254,11 +1314,15 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split("?")[0])
         if path in ("/", "/index.html"):
             return self._send(200, PAGE, "text/html; charset=utf-8")
+        if path == LOGO_URL:
+            logo = brand_logo()
+            return self._send(200, logo, "image/png") if logo else self._json({"error": "Logo 文件不存在"}, 404)
         if path == "/api/tools":
             items = []
             for t in TOOLS:
                 items.append({"id": t["id"], "group": t["group"], "name": t["name"],
                               "desc": t["desc"], "fields": t["fields"],
+                              "keywords": TOOL_KEYWORDS.get(t["id"], ""),
                               "guide": tool_guide(t),
                               "example": EXAMPLES.get(t["id"])})
             try:
@@ -1286,15 +1350,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "no such tool"}, 404)
         try:
             ln = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= ln <= 1024 * 1024:
+                return self._json(fail("请求数据最多 1 MiB"), 413)
             body = self.rfile.read(ln) if ln else b"{}"
             fields = json.loads(body.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
             return self._json({"ok": False, "error": "请求体不是合法 JSON"}, 400)
+        if not isinstance(fields, dict):
+            return self._json(fail("请求体必须是包含字段的 JSON 对象"), 400)
+        values = {}
+        for field in tool["fields"]:
+            name = field["name"]
+            if name not in fields:
+                continue
+            value = fields[name]
+            if type(value) is int and field["type"] != "select":
+                value = str(value)
+            if not isinstance(value, str):
+                return self._json(fail(f"「{field['label']}」应使用文本输入"), 400)
+            if field["options"] and value not in {o["v"] for o in field["options"]}:
+                return self._json(fail(f"「{field['label']}」包含无效选项"), 400)
+            values[name] = value
         try:
-            res = tool["fn"](fields)
-        except Exception as e:  # 工具内部错误 → 友好返回
-            res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-        return self._json(res)
+            res = tool["fn"](values)
+        except (ValueError, ArithmeticError) as exc:
+            return self._json(fail(str(exc) or "请检查输入格式与参数范围"), 400)
+        except ImportError:
+            return self._json(fail("工具缺少所需依赖，请检查项目的 requirements.txt"), 503)
+        except Exception as exc:
+            print(f"工具 {tid} 执行失败: {exc!r}", file=sys.stderr)
+            return self._json(fail("计算失败，请检查输入或尝试更小的样本"), 500)
+        return self._json(res, 200 if res.get("ok") else 400)
 
 
 PAGE_RAW = r"""<!DOCTYPE html>
@@ -1303,10 +1389,27 @@ PAGE_RAW = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>密码工具箱 · CTF Crypto Lab</title>
+<link rel="icon" href="__LOGO__" type="image/png">
 <style>__CSS__
-.formcard{max-width:760px}
-.resbox{margin-top:18px}
-.resbox .out{background:#070b12;border:1px solid var(--line);border-radius:var(--r2);
+.tool-workspace{display:grid;grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:18px;align-items:start}
+.tool-workspace>.card,.tool-results{min-width:0}
+.tool-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:18px}
+.tool-controls .search{max-width:none}
+.tool-index{margin-top:24px}
+.tool-index section{margin-bottom:22px}
+.tool-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.tool-form .field{margin:0;grid-column:1/-1;min-width:0}
+.tool-form .field-pair{grid-column:auto}
+.tool-actions{border-top:1px solid var(--line);padding-top:16px;margin-top:18px}
+.guide{margin-top:12px}
+.guide summary{cursor:pointer;color:var(--acc);font-weight:650}
+.file-input{color:var(--dim);max-width:100%;font:inherit;font-size:.82rem}
+.file-input::file-selector-button{background:var(--panel2);border:1px solid var(--line2);border-radius:7px;
+  margin-right:9px;padding:6px 9px;color:var(--txt);cursor:pointer;font:inherit}
+.resbox{margin-top:14px}
+.result-placeholder{display:grid;place-content:center;min-height:127px;text-align:center;padding:14px;background:var(--code);
+  border:1px dashed var(--line2);border-radius:var(--r2)}
+.resbox .out{background:var(--code);border:1px solid var(--line);border-radius:var(--r2);
   padding:12px 14px;font-family:var(--mono);font-size:.84rem;white-space:pre-wrap;
   word-break:break-all;line-height:1.6;max-height:52vh;overflow:auto}
 .resbox .hd{display:flex;align-items:center;gap:10px;margin-bottom:8px}
@@ -1320,101 +1423,123 @@ PAGE_RAW = r"""<!DOCTYPE html>
 .kvgrid dd{font-family:var(--mono);word-break:break-all}
 .hist{display:flex;flex-direction:column;gap:6px;max-height:32vh;overflow:auto}
 .hist .h{display:flex;gap:8px;align-items:center;font-size:.8rem;color:var(--dim);
-  border-bottom:1px solid rgba(34,48,77,.6);padding:5px 0;cursor:pointer}
+  border-bottom:1px solid var(--line);padding:8px 0;cursor:pointer}
 .hist .h:hover{color:var(--txt)}
 .hist .h b{color:var(--txt);font-weight:500}
 kbd{background:var(--panel2);border:1px solid var(--line2);border-bottom-width:2px;
   border-radius:5px;padding:1px 6px;font-size:.75rem;font-family:var(--mono);color:var(--txt)}
+@media(max-width:880px){.tool-workspace{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px){.kvgrid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
 <div class="shell">
   <aside class="side">
-    <div class="brand"><span class="dot"></span><div>密码工具箱<small>CTF Crypto Lab · Toolkit</small></div></div>
-    <nav class="nav" id="gnav"></nav>
-    <div class="grp nav" style="display:block"><div class="grp">导航</div>
+    <a class="brand" href="#/">
+      <span class="brand-logo"><img src="__LOGO__" alt=""></span>
+      <span>密码工具箱<small>CTF Crypto Lab</small></span>
+    </a>
+    <nav class="nav" aria-label="工具箱导航">
       <a href="#/" data-r="home"><span class="ic">◈</span><span class="tx">全部工具</span></a>
-      <a href="#/docs" data-r="docs"><span class="ic">📘</span><span class="tx">使用说明</span></a>
-      <a href="http://127.0.0.1:8787/" target="_blank" rel="noopener"><span class="ic">🎯</span><span class="tx">题目站 ↗</span></a>
-    </div>
+      <a href="#/docs" data-r="docs"><span class="ic">◇</span><span class="tx">使用说明</span></a>
+      <a id="labLink" class="nav-external" href="http://127.0.0.1:8787/" target="_blank" rel="noopener"><span class="ic">↗</span><span class="tx">题目站</span></a>
+    </nav>
     <div class="foot" id="resline">资源: 探测中…</div>
   </aside>
   <div class="main">
     <div class="topbar">
       <div class="title" id="crumb">全部工具</div>
       <div class="sp"></div>
-      <div class="tiny muted">Ctrl/⌘ + Enter 运行 · / 搜索</div>
+      <div class="tiny muted keyboard-hints"><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd> 运行　<kbd>/</kbd> 搜索</div>
     </div>
-    <div class="page" id="view"><div class="empty"><div class="big">◌</div>加载工具…</div></div>
+    <main class="page" id="view"><div class="empty"><span class="spin"></span> 加载工具…</div></main>
   </div>
 </div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <script>__JS__</script>
 <script>
-let TOOLS=[], GROUPS=[], RES={}, cur=null, curId=null;
+let TOOLS=[], GROUPS=[], RES={}, cur=null;
 const HIST=[];
-const ICON={"编码":"⌗","古典":"🏛","XOR":"⊕","哈希":"#","数论/RSA":"🧮","离散对数":"🔑","PRNG":"🎲","格":"🔷"};
+let group="", query="";
 
-function setNav(id){$$("#gnav a, .nav a[data-r]").forEach(a=>{
-  a.classList.toggle("on",a.dataset.t===id||a.dataset.r===id);});}
+function setNav(id){$$(".nav a[data-r]").forEach(a=>{
+  const active=a.dataset.r===id;
+  a.classList.toggle("on",active);
+  if(active)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");
+});}
 
 /* ---------- 全部工具 ---------- */
 function viewHome(){
-  curId=null;setNav("home");$("#crumb").textContent="全部工具";
+  cur=null;setNav("home");$("#crumb").textContent="全部工具";
   $("#view").innerHTML=`
-    <div class="card pad" style="margin-bottom:16px">
-      <div class="row" style="justify-content:space-between;align-items:flex-start">
-        <div><h1 style="font-size:1.28rem;margin-bottom:4px">🧰 密码工具箱</h1>
-          <div class="muted tiny">${TOOLS.length} 个工具 · 全部本地计算 · 结果带步骤与说明</div></div>
-        <div class="row"><a class="btn" href="#/docs">使用说明</a></div>
-      </div>
+    <header class="hero"><div><h1>密码工具箱</h1>
+      <p>在本机转换数据、计算摘要与验证数学步骤。</p>
+      <div class="actions"><a class="btn primary" href="#/t/bytes">字节与进制</a><a class="btn" href="#/t/hash">摘要计算</a></div>
+      </div><div class="hero-mark" aria-hidden="true"><img src="__LOGO__" alt=""></div>
+    </header>
+    <div class="card pad tool-controls">
+      <div class="search"><span class="ic">⌕</span><input id="Q" type="search" aria-label="搜索工具" placeholder="搜索名称、算法或用途" value="${esc(query)}"></div>
+      <select class="sel" id="GROUP" aria-label="工具分类"><option value="">全部分类</option>
+        ${GROUPS.map(g=>`<option value="${esc(g)}">${esc(g)}</option>`).join("")}</select>
+      <span class="tiny muted" id="TOOLCOUNT" role="status"></span>
     </div>
-    <div class="card pad" style="margin-bottom:16px">
-      <h2>🌱 第一次使用</h2>
-      <p>先分清文本、Hex 字节与整数。进入工具后先读“使用说明与知识点”，点击“填入示例”体验，再处理题目材料。</p>
-      <div class="actions"><a class="btn" href="#/t/bytes">字节与进制</a><a class="btn" href="#/t/base">Base64</a><a class="btn" href="#/t/xor-manual">已知密钥 XOR</a><a class="btn" href="#/docs">完整使用说明</a></div>
-    </div>
-    ${GROUPS.map(g=>`<div style="margin-bottom:20px">
-      <div class="row" style="justify-content:space-between;margin-bottom:9px">
-        <h2>${ICON[g]||"•"} ${esc(g)}</h2>
-        <span class="tiny muted">${TOOLS.filter(t=>t.group===g).length} 个</span>
-      </div>
-      <div class="tools">${TOOLS.filter(t=>t.group===g).map(t=>`
-        <a class="tool" href="#/t/${t.id}" style="text-decoration:none;color:inherit">
-          <b>${esc(t.name)}</b><span>${esc(t.desc)}</span></a>`).join("")}
-      </div></div>`).join("")}
-    <div id="histBox"></div>`;
+    <div class="tool-index" id="TOOLINDEX"></div><div id="histBox"></div>`;
+  $("#GROUP").value=group;
+  $("#Q").oninput=e=>{query=e.target.value;renderIndex();};
+  $("#GROUP").onchange=e=>{group=e.target.value;renderIndex();};
+  renderIndex();
   renderHist();
 }
 
+function renderIndex(){
+  const words=query.toLowerCase().trim().split(/\s+/);
+  const found=TOOLS.filter(t=>(!group||t.group===group)&&
+    words.every(word=>[t.name,t.id,t.desc,t.group,t.keywords].join(" ").toLowerCase().includes(word)));
+  $("#TOOLCOUNT").textContent=found.length+" 个工具";
+  $("#TOOLINDEX").innerHTML=found.length?GROUPS.map(g=>{
+    const tools=found.filter(t=>t.group===g);
+    return tools.length?`<section><div class="section-head"><h2>${esc(g)}</h2></div>
+      <div class="tools">${tools.map(t=>`
+        <a class="tool" href="#/t/${t.id}">
+          <b>${esc(t.name)}</b><span>${esc(t.desc)}</span></a>`).join("")}
+      </div></section>`:"";
+  }).join(""):'<div class="empty">没有匹配的工具。试试换一个关键词或查看全部分类。</div>';
+}
+
 /* ---------- 工具页 ---------- */
+const EMPTY_RESULT='<p class="result-placeholder muted tiny">运行后在这里查看结果。</p>';
 function viewTool(id){
   const t=TOOLS.find(x=>x.id===id);
   if(!t){$("#view").innerHTML='<div class="empty"><div class="big">404</div>工具不存在</div>';return;}
-  cur=t;curId=id;setNav(null);
+  cur=t;setNav("home");
   $("#crumb").innerHTML=`<a href="#/" style="color:var(--dim)">工具箱</a>
     <span class="muted" style="margin:0 6px">/</span>${esc(t.name)}`;
   $("#view").innerHTML=`
-    <div class="card pad formcard">
-      <div class="row" style="justify-content:space-between;align-items:flex-start">
-        <div><h1 style="font-size:1.16rem;margin-bottom:2px">${esc(t.name)}</h1>
-          <div class="muted tiny">${esc(t.group)} · ${esc(t.desc)}</div></div>
-        ${t.example?`<button class="btn sm" id="bEx">填入示例</button>`:""}
+    <header class="page-heading"><h1>${esc(t.name)}</h1><p>${esc(t.desc)}</p></header>
+    <div class="tool-workspace">
+      <div class="card pad">
+        <div class="section-head"><h2>输入</h2>
+          ${t.example?`<button class="btn sm" id="bEx">填入示例</button>`:""}
+        </div>
+        <div class="tool-form" id="FORM"></div>
+        <div class="actions tool-actions">
+          <button class="btn primary" id="bRun">运行</button>
+          <button class="btn ghost" id="bClear">恢复默认值</button>
+        </div>
       </div>
-      <div id="FORM" style="margin-top:16px"></div>
-      <details style="margin:14px 0" open><summary>使用说明与知识点</summary>${md(t.guide)}</details>
-      <div class="actions">
-        <button class="btn primary" id="bRun">▶ 运行 <span class="tiny" style="opacity:.7">(Ctrl+Enter)</span></button>
-        <button class="btn ghost" id="bClear">清空</button>
-        <a class="btn ghost" href="#/">← 全部工具</a>
+      <div class="tool-results">
+        <section class="card pad"><h2>结果</h2>
+          <div class="resbox" id="RESBOX" role="status">${EMPTY_RESULT}</div>
+        </section>
+        <details class="card pad guide"><summary>使用说明与知识点</summary>${md(t.guide)}</details>
       </div>
-      <div class="resbox" id="RESBOX"></div>
     </div>
     <div id="histBox" style="margin-top:18px"></div>`;
   renderForm(t);
   renderHist();
   const ex=$("#bEx");
   if(ex)ex.onclick=()=>{
+    renderForm(t);
     Object.entries(t.example||{}).forEach(([k,v])=>{
       const el=$(`[name="${k}"]`);if(!el)return;
       el.value=v;
@@ -1422,18 +1547,18 @@ function viewTool(id){
     toast("已填入示例");
   };
   $("#bRun").onclick=run;
-  $("#bClear").onclick=()=>{$$("#FORM input,#FORM textarea").forEach(el=>{
-    if(el.type==="checkbox")el.checked=false;else el.value="";});
-    $("#RESBOX").innerHTML="";};
-  const first=$("#FORM input,#FORM textarea,#FORM select");
-  if(first)first.focus();
+  $("#bClear").onclick=()=>{
+    renderForm(t);
+    $("#RESBOX").innerHTML=EMPTY_RESULT;
+  };
 }
 
 function renderForm(t){
-  $("#FORM").innerHTML=t.fields.map(f=>{
+  $("#FORM").innerHTML=t.fields.map((f,index)=>{
     const id="f_"+f.name;
     if(f.type==="select"){
-      return `<div class="field"><label for="${id}"><b>${esc(f.label)}</b>
+      const pair=t.fields[index-1]?.type==="select"||t.fields[index+1]?.type==="select";
+      return `<div class="field${pair?" field-pair":""}"><label for="${id}"><b>${esc(f.label)}</b>
         ${f.help?`<span>${esc(f.help)}</span>`:""}</label>
         <select id="${id}" name="${f.name}" class="sel">${(f.options||[]).map(o=>
           `<option value="${esc(o.v)}" ${String(o.v)===String(f.default)?"selected":""}>${esc(o.l)}</option>`
@@ -1442,14 +1567,33 @@ function renderForm(t){
     if(f.type==="textarea"){
       return `<div class="field"><label for="${id}"><b>${esc(f.label)}</b>
         ${f.help?`<span>${esc(f.help)}</span>`:""}</label>
-        <textarea id="${id}" name="${f.name}" rows="${f.rows||5}"
-          placeholder="${esc(f.placeholder||"")}">${esc(f.default||"")}</textarea></div>`;
+        <textarea id="${id}" name="${f.name}" rows="${f.rows||5}" spellcheck="false"
+          placeholder="${esc(f.placeholder||"")}">${esc(f.default||"")}</textarea>
+        ${f.file?`<label for="binaryFile">或读取文件（最多 256 KiB）</label><input class="file-input" type="file" id="binaryFile">`:""}</div>`;
     }
     return `<div class="field"><label for="${id}"><b>${esc(f.label)}</b>
       ${f.help?`<span>${esc(f.help)}</span>`:""}</label>
       <input id="${id}" type="text" name="${f.name}" value="${esc(f.default||"")}"
         placeholder="${esc(f.placeholder||"")}"></div>`;
   }).join("");
+  const file=$("#binaryFile");
+  if(file)file.onchange=async()=>{
+    const selected=file.files[0];
+    if(!selected)return;
+    if(selected.size>256*1024){toast("文件超过 256 KiB");file.value="";return;}
+    const runButton=$("#bRun");
+    runButton.disabled=true;
+    file.disabled=true;
+    try{
+      const bytes=new Uint8Array(await selected.arrayBuffer());
+      if(!file.isConnected||file.files[0]!==selected)return;
+      const hex=Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+      $("#f_data").value=hex;
+      $("#f_is_hex").value="1";
+      toast("已读取 "+fmtB(selected.size));
+    }catch(e){toast("读取文件失败："+e.message);}
+    finally{file.disabled=false;runButton.disabled=false;}
+  };
 }
 
 function collect(){
@@ -1463,35 +1607,45 @@ function collect(){
 
 async function run(){
   if(!cur)return;
-  const btn=$("#bRun");btn.disabled=true;
+  const t=cur, btn=$("#bRun"), reset=$("#bClear"), example=$("#bEx");
+  const file=$("#binaryFile");
+  if(btn.disabled)return;
+  if(file)file.disabled=true;
+  btn.disabled=true;reset.disabled=true;if(example)example.disabled=true;
   const box=$("#RESBOX");
   box.innerHTML='<div class="resbox" style="margin-top:16px"><span class="spin"></span> 计算中…</div>';
   const t0=performance.now();
   try{
-    const r=await apiPost("/api/tool/"+cur.id,collect());
+    const r=await apiPost("/api/tool/"+t.id,collect());
+    if(!box.isConnected)return;
     const ms=Math.round(performance.now()-t0);
     if(!r.ok){
       box.innerHTML=`<div class="hd"><span class="badge bad">✘ 失败</span>
         <span class="tiny muted">${ms} ms</span></div><div class="out">${esc(r.error||"未知错误")}</div>`;
-      HIST.unshift({id:cur.id,name:cur.name,ok:false,out:r.error||"",ms,at:Date.now()});
+      HIST.unshift({name:t.name,ok:false,out:r.error||"",ms});
     }else{
       box.innerHTML=`<div class="hd"><span class="badge ok">✔ 完成</span>
         <span class="tiny muted">${ms} ms</span>
         <button class="copy" id="cpRes">复制结果</button></div>
         <div class="out">${esc(r.result||"")}</div>
-        ${(r.extras||[]).length?`<dl class="kvgrid">${r.extras.map(([k,v])=>
-          `<dt>${esc(k)}</dt><dd>${esc(typeof v==="string"?v:JSON.stringify(v))}</dd>`).join("")}</dl>`:""}
+        ${(r.extras||[]).length?`<dl class="kvgrid">${r.extras.map(([k,v],i)=>
+          `<dt>${esc(k)}</dt><dd>${esc(typeof v==="string"?v:JSON.stringify(v))} ${k==="Hex"?`<button class="copy" data-extra="${i}">复制 Hex</button>`:""}</dd>`).join("")}</dl>`:""}
         ${(r.steps||[]).length?`<details class="steps"><summary>步骤</summary>
           <ol>${r.steps.map(s=>`<li>${esc(s)}</li>`).join("")}</ol></details>`:""}`;
       const cp=$("#cpRes");if(cp)cp.onclick=()=>copyText(r.result||"");
-      HIST.unshift({id:cur.id,name:cur.name,ok:true,out:r.result||"",ms,at:Date.now()});
-      if(HIST.length>12)HIST.pop();
+      $$("#RESBOX [data-extra]").forEach(b=>b.onclick=()=>copyText(r.extras[+b.dataset.extra][1]));
+      HIST.unshift({name:t.name,ok:true,out:r.result||"",ms});
     }
+    if(HIST.length>12)HIST.pop();
     renderHist();
   }catch(e){
     box.innerHTML=`<div class="hd"><span class="badge bad">✘ 请求失败</span></div>
       <div class="out">${esc(e.message)}</div>`;
-  }finally{btn.disabled=false;}
+  }finally{
+    btn.disabled=false;reset.disabled=false;
+    if(example)example.disabled=false;
+    if(file)file.disabled=false;
+  }
 }
 
 function renderHist(){
@@ -1514,7 +1668,7 @@ function renderHist(){
 
 /* ---------- 文档 ---------- */
 function viewDocs(){
-  curId=null;setNav("docs");$("#crumb").textContent="使用说明";
+  cur=null;setNav("docs");$("#crumb").textContent="使用说明";
   $("#view").innerHTML=`
   <div class="card pad">${md(`
 # 密码工具箱使用说明
@@ -1559,7 +1713,7 @@ function viewDocs(){
 
 - Coppersmith、单表替代破译、Pohlig-Hellman 属于重计算，可能需要数秒。
 - 字典破解默认读 rockyou 前 20 万行，可在表单里调大 (受内存/时间限制)。
-- 工具只做数学计算；flag 校验请在题目站 <a href="http://127.0.0.1:8787/" target="_blank">127.0.0.1:8787</a> 完成。
+- 返回侧栏中的「题目站」可提交 Flag。
 `)}</div>`;
 }
 
@@ -1581,6 +1735,9 @@ document.addEventListener("keydown",e=>{
 });
 
 async function boot(){
+  const labPort=new URLSearchParams(location.search).get("lab_port");
+  if(/^\d+$/.test(labPort||"")&&Number(labPort)>0&&Number(labPort)<=65535)
+    $("#labLink").href="http://127.0.0.1:"+Number(labPort)+"/";
   try{
     const d=await apiGet("/api/tools");
     TOOLS=d.tools;GROUPS=d.groups;RES=d.resources||{};
@@ -1588,11 +1745,6 @@ async function boot(){
     $("#view").innerHTML='<div class="empty"><div class="big">⚠</div>无法加载工具列表<br>'
       +'<span class="tiny">'+esc(e.message)+'</span></div>';return;
   }
-  $("#gnav").innerHTML=GROUPS.map(g=>`<a href="#" data-g="${esc(g)}">
-      <span class="ic">${ICON[g]||"•"}</span><span class="tx">${esc(g)}</span></a>`).join("");
-  $$("#gnav a").forEach(a=>a.onclick=e=>{e.preventDefault();
-    const g=a.dataset.g;const first=TOOLS.find(t=>t.group===g);
-    if(first)location.hash="#/t/"+first.id;});
   $("#resline").innerHTML=`rockyou: ${RES.rockyou?'<span style="color:var(--ok)">✔ '+
     (RES.rockyou_lines?RES.rockyou_lines.toLocaleString()+" 行":"")+'</span>':
     '<span style="color:var(--err)">✘</span>'}<br>
@@ -1606,7 +1758,7 @@ boot();
 </html>
 """
 
-PAGE = PAGE_RAW.replace("__CSS__", BASE_CSS).replace("__JS__", JS_HELPERS)
+PAGE = PAGE_RAW.replace("__CSS__", BASE_CSS).replace("__JS__", JS_HELPERS).replace("__LOGO__", LOGO_URL)
 
 
 def serve(port=8788, quiet=False):

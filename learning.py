@@ -67,6 +67,60 @@ shadow-crack|$6$ 表示 sha512crypt，包含盐与可选 rounds 参数，区别�
 """
 PROFILES = {r.split('|')[0]: r.split('|')[1:] for r in _ROWS.strip().splitlines()}
 
+TASKS = {
+    "intro-hash": ("候选词与 SHA-256",
+        "在 data.txt 的候选词中找出 SHA-256 与第一行一致的词。计算时只使用候选词本身，去掉行末换行。",
+        "提交 flag{命中的候选词}。"),
+    "intro-mod": ("取余还原文本",
+        "用 data.txt 第一行的模数对其余整数依次取余，再将结果作为十进制字节解码。",
+        "提交还原后的完整 Flag。"),
+    "md5-collision": ("MD5 碰撞 · 对比文件",
+        "使用附件中的两个不同样本，准备 good.bin 和 evil.bin。两个文件应分别保留对应样本作为开头，每个文件超过 200 字节，MD5 相同且 SHA-256 不同。",
+        "将两个文件放入本地材料目录，运行 verify.py。提交验证通过后输出的完整 Flag。"),
+    "md5-length-extension": ("MD5 长度扩展 · 验证消息",
+        "先在「实验实例」启动本地服务。使用服务给出的消息与 MAC，准备包含管理员字段且能通过服务验证的扩展消息。",
+        "提交服务验证通过后返回的完整 Flag。"),
+    "password-rules": ("MD5 候选词 · 找到 admin 条目",
+        "hashes.txt 包含五条无盐 MD5 摘要，wordlist.txt 是题目词表。题目要求找出 admin（user5）条目的口令，其余条目可用于检验流程。",
+        "按原大小写与符号提交 flag{admin 的口令}。"),
+    "crc32-forgery": ("CRC32 · 对比校验值",
+        "阅读 appeal.txt 和验证器的检查条件，准备满足验证要求的修改后文件。",
+        "提交本地验证器通过后输出的完整 Flag。"),
+    "rsa-sign-forgery": ("RSA · 本地签名验证",
+        "阅读题目给出的公钥参数与 verify.py 的验证条件。题目目标是为指定消息取得能通过本地验证器的签名。",
+        "提交本地验证器通过后输出的完整 Flag。"),
+    "rsa-baby": ("RSA 入门 · 还原消息",
+        "使用附件给出的 RSA 模数、公钥指数和密文，还原明文字节。",
+        "提交 flag{解出的明文}。"),
+    "ecc-pohlig-hellman": ("椭圆曲线 · 恢复标量",
+        "从 ecc.json 给出的曲线、基点 G 和点 Q 中找出满足 Q = kG 的标量 k。",
+        "将 k 按大端转换成字节，提交 flag{解出的文本}。"),
+    "ntlm-crack": ("NTLM · 找到管理员口令",
+        "附件列出了多个实验账户的摘要，题目目标是恢复 Administrator 条目的口令。",
+        "按原大小写与符号提交 flag{Administrator 的口令}。"),
+}
+
+# 为题解中引用的库函数和外部依赖提供与实际功能一致的入口。
+TOOL_NOTES = {
+    "intro-mod": [("nt", "先用「批量取余」，再用字节工具解码。")],
+    "md5-collision": [("hash", "分别读取两个文件，对比 MD5 与 SHA-256。最终以本地验证器为准。")],
+    "md5-length-extension": [("len-ext", "对应题解中的 ctfk.md5_lenext。服务交互由该题的实验实例提供。")],
+    "aes-key-from-secret": [("hash", "计算摘要；题目所需的原始字节可用 Hex 表示。")],
+    "des-mitm": [("hex", "仅用于查看字节。完整双 DES 流程见本题参考脚本。")],
+    "ecb-byte-at-a-time": [("aes", "用于已知密钥的独立 AES 运算。题目服务请从「实验实例」启动。")],
+    "padding-oracle": [("aes", "用于已知密钥的独立 AES 运算。题目服务请从「实验实例」启动。")],
+    "rsa-lsb-oracle": [("nt", "数论工具只提供单步计算；题目交互请查看本题材料。")],
+    "rsa-sign-forgery": [("nt", "题解中的 ctfk.iroot 对应「整数开根」操作。最终结果由本地验证器检查。")],
+    "lwe-toy": [("script", "题解中的 ctfk.lll 是 Python 库函数。此题的矩阵构造见参考脚本。")],
+    "dsa-nonce-reuse": [("nt", "用于模运算。题目的签名参数处理见参考脚本。")],
+    "elgamal-malleable": [("nt", "用于模运算。实验交互由本题附件提供。")],
+    "password-rules": [("hash", "可复核单条摘要。题解中的 hashcat 是外部程序，可在资源页检查。")],
+    "ntlm-crack": [("resources", "John the Ripper 和 rockyou 由本机资源探测提供。")],
+    "zip-crack": [("resources", "zip2john 属于 John the Ripper Jumbo。压缩包无法粘贴到普通哈希工具。")],
+    "ssh-key-crack": [("resources", "ssh2john 属于 John the Ripper Jumbo。私钥文件需使用相应的格式工具。")],
+    "shadow-crack": [("resources", "John the Ripper 或 hashcat 用于完整的 sha512crypt 字段。普通 SHA-512 只能计算原始摘要。")],
+}
+
 WELCOME = """## 从这里开始
 CTF 是通过分析材料找出约定答案的练习。本项目答案通常形如 flag{...}，找到后在题页提交，正确才记录进度。附件是输入数据；题解与参考脚本用于做完后的复盘。
 
@@ -91,3 +145,20 @@ def challenge_knowledge(c):
         "\n\n## 本题要掌握\n" + c['technique'] + "。\n" + principle +
         "\n\n## 从哪里动手与易错点\n" + practice +
         "\n\n## 完成后的自检\n解释本题输入是什么、每一步为什么可行，再用正向运算或附件验证器核对结果。参考题解放在单独的题解标签中。")}
+
+
+def challenge_task(c):
+    title, goal, submission = TASKS.get(c["name"], (
+        c["name"], c["description"], "提交按题目材料还原或由验证器返回的完整 Flag（flag{…}）。"))
+    return {"title": title, "goal": goal, "submission": submission}
+
+
+def related_tools(c):
+    name = c["name"]
+    primary = challenge_knowledge(c)["tool"]
+    notes = TOOL_NOTES.get(name, [])
+    if name in {"des-mitm", "ecb-byte-at-a-time", "padding-oracle", "rsa-lsb-oracle",
+                "rsa-sign-forgery", "lwe-toy", "dsa-nonce-reuse", "elgamal-malleable",
+                "ntlm-crack", "zip-crack", "ssh-key-crack", "shadow-crack"}:
+        return notes
+    return notes if any(tool == primary for tool, _ in notes) else [(primary, ""), *notes]

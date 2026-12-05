@@ -5,9 +5,32 @@ import re
 def result(value, steps, extras=None):
     return dict(ok=True, result=value, steps=steps, extras=extras or [], elapsed=0)
 
+def parse_hex(data):
+    """接受连续 Hex 或以空白、逗号、冒号分隔的字节，允许 0x 前缀。"""
+    chunks = re.split(r'[\s,:，]+', data.strip())
+    normalized = []
+    for chunk in chunks:
+        chunk = chunk.removeprefix('0x') if not chunk.startswith('0X') else chunk[2:]
+        if len(chunk) % 2 or re.fullmatch(r'[0-9a-fA-F]*', chunk) is None:
+            raise ValueError('Hex 需要两位一字节，例如 4869 或 48 69')
+        normalized.append(chunk)
+    if data.strip() and not ''.join(normalized):
+        raise ValueError('Hex 中缺少字节')
+    return bytes.fromhex(''.join(normalized))
+
+
+def display_bytes(raw):
+    """可读 UTF-8 按原样显示，其他数据以无损 Hex 显示。"""
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw.hex()
+    return text if all(c in '\r\n\t' or c.isprintable() for c in text) else raw.hex()
+
+
 def byte_input(data, fmt):
     if fmt == 'hex':
-        return bytes.fromhex(data)
+        return parse_hex(data)
     return data.encode('utf-8')
 
 def bytes_tool(f):
@@ -19,15 +42,21 @@ def bytes_tool(f):
         raw = data.encode('utf-8')
         out = ' '.join(format(x, '08b' if radix == 2 else '02x') if radix != 10 else str(x) for x in raw)
     else:
-        parts = data.split()
-        if radix == 2 and len(parts) == 1:
-            if len(parts[0]) % 8:
-                raise ValueError('连续二进制长度必须为 8 的倍数')
-            parts = [data[i:i+8] for i in range(0, len(data), 8)]
-        if radix == 2 and any(not re.fullmatch('[01]{8}', x) for x in parts):
-            raise ValueError('二进制每组必须恰好 8 位')
-        raw = bytes(int(x, radix) for x in parts)
-        out = raw.decode('utf-8', errors='replace')
+        if radix == 16:
+            raw = parse_hex(data)
+        else:
+            parts = [p for p in re.split(r'[\s,，]+', data.strip()) if p]
+            if radix == 2 and len(parts) == 1:
+                bits = parts[0]
+                parts = [bits[i:i+8] for i in range(0, len(bits), 8)]
+            pattern = r'[01]{8}' if radix == 2 else r'[0-9]{1,3}'
+            if any(re.fullmatch(pattern, part) is None for part in parts):
+                raise ValueError('二进制每组必须恰好 8 位' if radix == 2 else '请用空格或逗号分隔十进制字节')
+            values = [int(part, radix) for part in parts]
+            if any(value > 255 for value in values):
+                raise ValueError('字节取值必须在 0～255')
+            raw = bytes(values)
+        out = display_bytes(raw)
     return result(out, ['按指定进制解析每个字节，取值 0～255。', '文本按 UTF-8 编解码；无法显示的字节请检查附加 Hex。'], [('Hex', raw.hex()), ('字节数', len(raw))])
 
 def atbash(f):
@@ -68,7 +97,7 @@ def xor_manual(f):
     if not key:
         raise ValueError('密钥不能为空')
     out = bytes(x ^ key[i%len(key)] for i,x in enumerate(raw))
-    return result(out.decode('utf-8', errors='replace'), ['按字节计算：输出[i] = 输入[i] XOR 密钥[i mod 密钥长度]。', '再次用同一密钥异或即可还原；不可打印输出请复制附加 Hex。'], [('Hex',out.hex())])
+    return result(display_bytes(out), ['按字节计算：输出[i] = 输入[i] XOR 密钥[i mod 密钥长度]。', '再次用同一密钥异或即可还原；不可打印输出请复制附加 Hex。'], [('Hex',out.hex())])
 
 def aes(f):
     from Crypto.Cipher import AES
@@ -79,7 +108,7 @@ def aes(f):
     mode = f.get('cipher_mode','CBC')
     if mode not in ('CBC','ECB'):
         raise ValueError('仅支持 CBC 或 ECB')
-    iv = bytes.fromhex(f.get('iv','')) if mode=='CBC' else b''
+    iv = parse_hex(f.get('iv','')) if mode=='CBC' else b''
     if mode=='CBC' and len(iv)!=16:
         raise ValueError('CBC 的 IV 必须是 16 字节 Hex')
     cipher = AES.new(key, AES.MODE_CBC, iv=iv) if mode=='CBC' else AES.new(key,AES.MODE_ECB)
@@ -96,7 +125,7 @@ def aes(f):
             out=unpad(out,16)
         except ValueError:
             raise ValueError('PKCS#7 校验失败，请检查密钥、IV、模式与填充设置') from None
-    return result(out.hex() if enc else out.decode('utf-8', errors='replace'), ['核对密钥字节数、分组模式与 IV。', ('填充后加密，主输出为 Hex。' if enc else '解密后按设置移除填充，附加 Hex 保留原始输出。')], [('Hex',out.hex()),('字节数',len(out))])
+    return result(out.hex() if enc else display_bytes(out), ['核对密钥字节数、分组模式与 IV。', ('填充后加密，主输出为 Hex。' if enc else '解密后按设置移除填充，附加 Hex 保留原始输出。')], [('Hex',out.hex()),('字节数',len(out))])
 
 def register(F, SEL):
     data = lambda: F('data','输入数据',type='textarea',rows=5)

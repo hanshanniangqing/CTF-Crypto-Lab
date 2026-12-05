@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIRS = {'.github', 'challenges', 'docs', 'lib', 'scripts', 'tools'}
 SKIP = {'__pycache__', '.git', '.venv', 'venv', 'env', 'node_modules',
         '.pytest_cache', 'dist', 'instances', 'build', 'build_dist', 'release'}
-ROOT_FILES = {'.gitattributes', '.gitignore', 'LICENSE'}
+ROOT_FILES = {'.gitattributes', '.gitignore', 'LICENSE', 'yihan.png'}
 ROOT_SUFFIXES = {'.py', '.md', '.txt', '.bat', '.spec'}
 TEXT_SUFFIXES = {'.py', '.md', '.txt', '.json', '.yml', '.yaml', '.spec', '.bat'}
 PRIVATE_MARKERS = ['C:' + chr(92) + 'Users', 'D:' + chr(92) + 'rockyou',
@@ -35,11 +35,11 @@ def source_files():
         yield p
 
 def main():
-    match = re.search(r'^VERSION = "CTF Crypto Lab v([^"\s]+)"',
+    match = re.search(r'^VERSION = "CTF Crypto Lab ([vV][^"\s]+)"',
                       (ROOT/'ctf.py').read_text(encoding='utf-8'), re.MULTILINE)
     if not match:
         raise SystemExit('无法读取版本号')
-    name = 'CTF-Crypto-Lab-v' + match.group(1) + '-开源'
+    name = 'CTF-Crypto-Lab-' + match.group(1) + '-开源'
     out_dir = ROOT/'release'
     out_dir.mkdir(exist_ok=True)
     out = out_dir/(name+'.zip')

@@ -7,7 +7,7 @@ build_release.py — 一键生成免安装发行版 (Windows)
 
 产物:
     build_dist/CTF-Crypto-Lab/           可直接双击运行的目录
-    release/CTF-Crypto-Lab-v<版本>-win64.zip   分发包
+    release/CTF-Crypto-Lab-V<版本>-win64.zip   分发包
 
 依赖: pip install pyinstaller pycryptodome rich sympy
 """
@@ -80,7 +80,7 @@ def main():
 
     # 打包 zip
     ZIP_DIR.mkdir(exist_ok=True)
-    out = ZIP_DIR / f"CTF-Crypto-Lab-v{ver}-win64.zip"
+    out = ZIP_DIR / f"CTF-Crypto-Lab-{ver}-win64.zip"
     if out.exists():
         out.unlink()
     n = 0

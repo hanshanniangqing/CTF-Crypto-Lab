@@ -24,7 +24,7 @@ sys.path.insert(0, str(LAB / "lib"))
 sys.path.insert(0, str(LAB / "tools"))
 sys.path.insert(0, str(LAB))
 
-from webbase import BASE_CSS, JS_HELPERS  # noqa: E402
+from webbase import BASE_CSS, JS_HELPERS, LOGO_URL, brand_logo  # noqa: E402
 import instances as INST  # noqa: E402
 import progress as PG  # noqa: E402
 import learning
@@ -41,18 +41,15 @@ CAT_ICON = {
     "pubkey": "🔑", "hash": "#", "lattice": "🔷", "cracking": "🗝",
 }
 CAT_COLOR = {
-    "classical": "#34d399", "symmetric": "#22d3ee", "stream": "#60a5fa", "rsa": "#f87171",
-    "pubkey": "#fb923c", "hash": "#fbbf24", "lattice": "#a78bfa", "cracking": "#f472b6",
+    "classical": "#39846b", "symmetric": "#377c89", "stream": "#567aa4", "rsa": "#8c6386",
+    "pubkey": "#9a6b49", "hash": "#8b732c", "lattice": "#686998", "cracking": "#976273",
 }
 ORDER = ["classical", "symmetric", "stream", "rsa", "pubkey", "hash", "lattice", "cracking"]
 
 
 def _version():
-    try:
-        from ctf import VERSION as V
-        return V.replace("CTF Crypto Lab ", "").lstrip("vV")
-    except Exception:
-        return "3.2"
+    from ctf import VERSION
+    return VERSION.removeprefix("CTF Crypto Lab ").lstrip("vV")
 
 
 def _index():
@@ -68,20 +65,17 @@ def _safe_src_file(name, fname):
     return p if p.is_file() else None
 
 
+def _conceal_answer(text, c):
+    return text.replace(c["flag"], "[Flag 已隐藏]")
+
+
+def _contains_answer(data, c):
+    return c["flag"].encode("utf-8") in data
+
+
 _BIN_EXT = {".zip", ".gz", ".7z", ".rar", ".tar", ".png", ".jpg", ".jpeg",
             ".gif", ".webp", ".bmp", ".pcap", ".exe", ".dll", ".so", ".pyd",
-            ".pyc", ".pdf", ".der"}
-
-
-def _looks_binary(p: Path) -> bool:
-    """按扩展名 + NUL 字节粗判，避免把二进制塞进 <pre> 变成乱码"""
-    if p.suffix.lower() in _BIN_EXT:
-        return True
-    try:
-        with open(p, "rb") as f:
-            return b"\x00" in f.read(8192)
-    except OSError:
-        return True
+            ".pyc", ".pdf", ".der", ".bin"}
 
 
 def _http_local(url, timeout=1.0):
@@ -114,7 +108,9 @@ def find_toolkit(preferred=None):
             data = _http_local(f"http://127.0.0.1:{p}/api/tools")
             if isinstance(data, dict) and data.get("tools"):
                 return {"ok": True, "url": f"http://127.0.0.1:{p}",
-                        "port": p, "count": len(data["tools"])}
+                        "port": p, "count": len(data["tools"]),
+                        "tools": {t["id"]: t["name"] for t in data["tools"]
+                                  if isinstance(t, dict) and "id" in t and "name" in t}}
         except (OSError, ValueError):
             continue
     return {"ok": False, "url": None, "port": None,
@@ -157,17 +153,26 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(self.path.split("?")[0])
         if path in ("/", "/index.html"):
             return self._send(200, PAGE, "text/html; charset=utf-8")
+        if path == LOGO_URL:
+            logo = brand_logo()
+            return self._send(200, logo, "image/png") if logo else self._json({"error": "Logo 文件不存在"}, 404)
 
         if path == "/api/index":
             idx = _index()
             out = []
             for c in idx.values():
                 src = LAB / "challenges" / c["category"] / c["name"] / "src"
+                task = {key: _conceal_answer(value, c) for key, value in learning.challenge_task(c).items()}
+                knowledge = learning.challenge_knowledge(c)
+                knowledge["markdown"] = _conceal_answer(knowledge["markdown"], c)
                 out.append({
                     "name": c["name"], "category": c["category"],
                     "category_cn": CAT_CN.get(c["category"], c["category"]),
                     "difficulty": c["difficulty"], "points": c["points"],
-                    "technique": c["technique"], "description": c["description"],
+                    "technique": _conceal_answer(c["technique"], c),
+                    "description": _conceal_answer(c["description"], c),
+                    "task": task,
+                    "tools": learning.related_tools(c),
                     "hints_count": len(c.get("hints", [])),
                     "ready": bool(src.exists() and any(src.iterdir())),
                     "requires": c.get("requires", []),
@@ -178,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
                     "oracle": bool(INST.oracle_script(c)),
                     "run_hint": INST.run_hint(c),
                     "beginner_order": c.get("beginner_order"),
-                    "knowledge": learning.challenge_knowledge(c),
+                    "knowledge": knowledge,
                 })
             return self._json({"challenges": out,
                                "version": _version(),
@@ -193,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/hints/([\w\-]+)$", path)
         if m:
             c = _index().get(m.group(1))
-            return self._json({"hints": c.get("hints", [])}) if c else self._json({"error": "no challenge"}, 404)
+            return self._json({"hints": [_conceal_answer(h, c) for h in c.get("hints", [])]}) if c else self._json({"error": "no challenge"}, 404)
 
         # 进度只在服务端 —— 只有提交正确 flag 才会写进这里
         if path == "/api/progress":
@@ -205,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 return self._json({"error": "no challenge"}, 404)
             wp = LAB / "challenges" / c["category"] / c["name"] / "solution" / "writeup.md"
-            return self._json({"writeup": wp.read_text(encoding="utf-8") if wp.exists() else ""})
+            return self._json({"writeup": _conceal_answer(wp.read_text(encoding="utf-8"), c) if wp.exists() else ""})
 
         # 题目材料一次性取回：文本直接内联展开，二进制给下载链接
         m = re.match(r"^/api/material/([\w\-]+)$", path)
@@ -219,20 +224,25 @@ class Handler(BaseHTTPRequestHandler):
                 for p in sorted(d.iterdir()):
                     if not p.is_file():
                         continue
-                    size = p.stat().st_size
-                    item = {"name": p.name, "size": size}
-                    text = None
-                    if not _looks_binary(p):
-                        try:
-                            text = p.read_text(encoding="utf-8", errors="replace")
-                        except OSError:
-                            text = None
-                    if text is None:
-                        item["binary"] = True
+                    try:
+                        data = p.read_bytes()
+                    except OSError:
+                        continue
+                    item = {"name": p.name, "size": len(data)}
+                    if _contains_answer(data, c):
+                        item["protected"] = True
                     else:
-                        item["text"] = text
-                        item["binary"] = False
-                        item["lines"] = text.count("\n") + (0 if text.endswith("\n") else 1)
+                        text = None
+                        if p.suffix.lower() not in _BIN_EXT and b"\x00" not in data:
+                            try:
+                                text = data.decode("utf-8")
+                            except UnicodeDecodeError:
+                                pass
+                        if text is None:
+                            item["binary"] = True
+                        else:
+                            item["text"] = text.replace("\r\n", "\n")
+                            item["lines"] = len(text.splitlines())
                     items.append(item)
             return self._json({"name": c["name"], "files": items,
                                "dir": f"challenges/{c['category']}/{c['name']}/src",
@@ -243,10 +253,13 @@ class Handler(BaseHTTPRequestHandler):
             p = _safe_src_file(m.group(1), m.group(2))
             if not p:
                 return self._json({"error": "no such file"}, 404)
+            data = p.read_bytes()
+            if _contains_answer(data, _index()[m.group(1)]):
+                return self._json({"error": "此文件含标准答案，请通过实验实例或本地材料使用"}, 403)
             ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
             if ctype.startswith("text/"):
                 ctype += "; charset=utf-8"
-            return self._send(200, p.read_bytes(), ctype,
+            return self._send(200, data, ctype,
                               {"Content-Disposition": f'attachment; filename="{p.name}"'})
 
         m = re.match(r"^/api/script/([\w\-]+)$", path)
@@ -258,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             if not sp.exists():
                 return self._json({"error": "no solution script"}, 404)
             return self._json({"name": sp.name, "path": str(sp.relative_to(LAB)),
-                               "text": sp.read_text(encoding="utf-8"),
+                               "text": _conceal_answer(sp.read_text(encoding="utf-8"), c),
                                "spoiler": True})
 
         if path == "/api/instances":
@@ -321,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 return self._json({"error": "no challenge"}, 404)
             status, msg, dt, _out = _run_one_check(c)
-            return self._json({"name": c["name"], "status": status, "msg": msg,
+            return self._json({"name": c["name"], "status": status, "msg": _conceal_answer(msg, c),
                                "seconds": round(dt, 1)})
 
         m = re.match(r"^/api/gen/([\w\-]+)$", path)
@@ -340,12 +353,13 @@ class Handler(BaseHTTPRequestHandler):
             c = load_index()[0].get(m.group(1))
             if not c:
                 return self._json({"error": "no challenge"}, 404)
-            try:
-                ln = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(ln).decode("utf-8") or "{}") if ln else {}
-            except (ValueError, UnicodeDecodeError):
-                body = {}
-            tr = INST.run_reference_solution(c, keep=bool(body.get("keep")))
+            tr = INST.run_reference_solution(c, keep=bool(self._body().get("keep")))
+            tr.pop("expected", None)
+            tr["has_flag"] = bool(tr.pop("flag", None))
+            for key in ("stdout", "stderr"):
+                tr[key] = _conceal_answer(tr.get(key) or "", c)
+            for step in tr.get("steps", []):
+                step["detail"] = _conceal_answer(step.get("detail") or "", c)
             return self._json(tr)
 
         m = re.match(r"^/api/instance/([\w\-]+)/(start|stop)$", path)
@@ -412,24 +426,62 @@ PAGE_RAW = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CTF Crypto Lab</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>%F0%9F%94%90</text></svg>">
-<style>__CSS__</style>
+<link rel="icon" href="__LOGO__" type="image/png">
+<style>__CSS__
+.overview-grid{grid-template-columns:minmax(0,1.8fr) minmax(225px,1fr);gap:18px}
+.category-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.category-tile{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r2);color:var(--txt)}
+.category-tile:hover{border-color:#a5bef1;background:var(--panel2);text-decoration:none}
+.category-tile .bar{margin-top:7px}
+.catalog-filters{margin-bottom:16px}
+.catalog-filters .search{max-width:none}
+.catalog-filters .section-head{margin:12px 0 0;min-height:29px}
+.category-label{display:inline-flex;align-items:center;gap:5px}
+.category-label::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--cat,var(--acc))}
+.challenge-header{margin-bottom:16px}
+.challenge-header h1{font-size:clamp(1.4rem,2.8vw,2rem);letter-spacing:-.025em;overflow-wrap:anywhere}
+.challenge-meta{margin-top:9px}
+.challenge-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,.44fr);gap:18px;align-items:start}
+.challenge-layout .tabs{margin-top:0}
+.challenge-submit{position:sticky;top:74px;scroll-margin-top:116px}
+.challenge-submit label{display:block;margin-bottom:7px}
+.challenge-submit-info{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.challenge-submit-jump{display:none}
+.challenge-submit-row{margin-top:14px;flex-wrap:nowrap;gap:7px}
+.challenge-submit-row .flagin{align-self:stretch}
+.goal{margin:16px 0 14px;padding:12px 14px;border-radius:var(--r2);background:var(--panel2);overflow-wrap:anywhere}
+.goal h3{margin-bottom:3px}
+.materials .mat+.mat{border-top:1px solid var(--line);padding-top:12px}
+.tool-links li+li{margin-top:8px}
+@media(max-width:880px){
+  .challenge-layout{grid-template-columns:minmax(0,1fr)}
+  .challenge-submit{position:static}
+  .challenge-submit-jump{display:inline-flex}
+}
+@media(max-width:640px){
+  .overview-grid{grid-template-columns:minmax(0,1fr)}
+  .catalog-filters .search{flex-basis:100%}
+  .catalog-filters select{font-size:.82rem}
+  .challenge-layout .tabs{gap:2px}
+  .challenge-layout .tabs button{padding-inline:9px}
+}
+</style>
 </head>
 <body>
 <div class="shell">
   <aside class="side">
-    <div class="brand"><span class="dot"></span><div>CTF Crypto Lab<small>密码学本地训练场 · <span id="brandVer">v—</span></small></div></div>
-    <nav class="nav" id="nav">
+    <a class="brand" href="#/">
+      <span class="brand-logo"><img src="__LOGO__" alt=""></span>
+      <span>CTF Crypto Lab<small>密码学训练场 · <span id="brandVer">v—</span></small></span>
+    </a>
+    <nav class="nav" id="nav" aria-label="题目站导航">
       <a href="#/" data-r="home"><span class="ic">◈</span><span class="tx">概览</span></a>
-      <a href="#/learn" data-r="learn"><span class="ic">🌱</span><span class="tx">零基础学习</span></a>
+      <a href="#/learn" data-r="learn"><span class="ic">◇</span><span class="tx">学习路线</span></a>
       <a href="#/challenges" data-r="ch"><span class="ic">▤</span><span class="tx">题目库</span></a>
-      <a href="#/resources" data-r="res"><span class="ic">🩺</span><span class="tx">资源探测</span></a>
-      <div class="grp">工具</div>
-      <a href="#/resources" id="navToolkit"><span class="ic">🧰</span><span class="tx" id="navToolkitTx">密码工具箱</span></a>
-      <div class="grp">状态</div>
-      <a href="#/" style="cursor:default"><span class="ic">◐</span><span class="tx" id="navprog-tx">0 / 0 完成</span></a>
+      <a href="#/resources" data-r="res"><span class="ic">⊞</span><span class="tx">资源探测</span></a>
+      <a href="#/resources" class="nav-external" id="navToolkit"><span class="ic">↗</span><span class="tx" id="navToolkitTx">密码工具箱</span></a>
     </nav>
-    <div class="foot">提交 flag 才算完成<br>进度: <span class="mono">progress.json</span><br>工具箱: <span class="mono">ctf.py toolkit</span></div>
+    <div class="foot" id="navprog-tx">0 / 0 完成</div>
   </aside>
   <div class="main">
     <div class="topbar">
@@ -437,10 +489,10 @@ PAGE_RAW = r"""<!DOCTYPE html>
       <div class="sp"></div>
       <div class="row tiny muted" id="statline"></div>
     </div>
-    <div class="page" id="view"><div class="empty"><div class="big">◌</div>加载中…</div></div>
+    <main class="page" id="view"><div class="empty"><span class="spin"></span> 加载中…</div></main>
   </div>
 </div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 <script>
 __JS__
 </script>
@@ -477,15 +529,19 @@ function statusChip(n){
 
 /* 工具箱是独立进程，端口可能不是 8788 —— 由服务端探测真实地址 */
 let TK=null;
+function toolkitLink(id=""){
+  const home=TK.url+"/?lab_port="+encodeURIComponent(location.port||"8787");
+  return id?home+"#/t/"+encodeURIComponent(id):home;
+}
 function applyToolkit(){
   const a=$("#navToolkit"), tx=$("#navToolkitTx");
   if(!a)return;
   if(TK&&TK.ok){
-    a.href=TK.url;a.target="_blank";a.rel="noopener";
-    if(tx)tx.textContent="密码工具箱 :"+TK.port+" ↗";
+    a.href=toolkitLink();a.target="_blank";a.rel="noopener";
+    if(tx)tx.textContent="密码工具箱";
   }else{
     a.href="#/resources";a.removeAttribute("target");
-    if(tx)tx.textContent="密码工具箱（未运行）";
+    if(tx)tx.textContent="密码工具箱";
   }
 }
 function renderToolkitBox(){
@@ -494,9 +550,9 @@ function renderToolkitBox(){
   let html;
   if(!TK){html='<span class="muted">探测中…</span>';}
   else if(TK.ok){
-    html='工具箱运行中 <a href="'+TK.url+'" target="_blank" rel="noopener">127.0.0.1:'+TK.port+'</a>'
+    html='工具箱运行中 <a href="'+toolkitLink()+'" target="_blank" rel="noopener">127.0.0.1:'+TK.port+'</a>'
       +' · '+TK.count+' 个工具<br>'
-      +'<a class="btn sm" style="margin-top:8px" href="'+TK.url+'" target="_blank" rel="noopener">打开工具箱 ↗</a>';
+      +'<a class="btn sm" style="margin-top:8px" href="'+toolkitLink()+'" target="_blank" rel="noopener">打开工具箱 ↗</a>';
   }else{
     html='工具箱未运行。新开一个终端执行 <span class="mono">python ctf.py toolkit</span>，'
       +'或用 <span class="mono">python ctf.py web</span> 一次启动两个界面。';
@@ -508,7 +564,21 @@ async function loadToolkit(){
   applyToolkit();renderToolkitBox();
 }
 function colorOf(cat){return (CIB[cat]&&CIB[cat].color)||"var(--acc)";}
-function setNav(r){$$("#nav a[data-r]").forEach(a=>a.classList.toggle("on",a.dataset.r===r));}
+function setNav(r){$$("#nav a[data-r]").forEach(a=>{
+  const active=a.dataset.r===r;
+  a.classList.toggle("on",active);
+  if(active)a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");
+});}
+function toolLinks(c){
+  return `<div class="md tool-links"><h3>工具与材料</h3><ul>${c.tools.map(([id,note])=>{
+    let label="";let href="";
+    if(id==="resources"){label="查看外部依赖";href="#/resources";}
+    else if(id==="script"){label="查看参考脚本";href="#/c/"+c.name+"/script";}
+    else if(TK?.tools?.[id]){label=TK.tools[id];href=toolkitLink(id);}
+    else{label=id+"（启动工具箱后可打开）";}
+    return `<li>${href?`<a href="${esc(href)}" ${href.startsWith("http")?'target="_blank" rel="noopener"':""}>${esc(label)}</a>`:esc(label)}${note?`<div class="muted tiny">${esc(note)}</div>`:""}</li>`;
+  }).join("")}</ul>${!TK?.ok?'<p>用 <code>python ctf.py web</code> 同时启动题目站和工具箱。</p>':""}</div>`;
+}
 
 /* ---------------- 概览 ---------------- */
 function viewHome(){
@@ -518,67 +588,55 @@ function viewHome(){
   const cats=CATS.map(cat=>{const list=CH.filter(c=>c.category===cat.k);
     return {cat,list,d:list.filter(c=>s.has(c.name)).length};});
   $("#view").innerHTML=`
-  <div class="card pad" style="margin-bottom:14px;background:
-     linear-gradient(135deg,rgba(34,211,238,.10),rgba(167,139,250,.09)),var(--panel)">
-    <div class="row" style="justify-content:space-between;align-items:flex-start">
-      <div>
-        <h1 style="margin-bottom:4px">🔐 密码学 CTF 训练场</h1>
-        <div class="muted tiny">${CH.length} 道题 · ${total} 分 · 古典密码 → 格密码 / 口令破解实战</div>
-      </div>
-      <div class="row">
-        <a class="btn primary" href="#/learn">🌱 从零开始</a>
-        <button class="btn" id="btnGenAll">📥 领取全部题目</button>
-        <button class="btn" id="btnCheckAll">🔍 自洽性检查</button>
-        <button class="btn ghost" id="btnReset">↺ 重置进度</button>
+  <section class="hero">
+    <div>
+      <h1>密码学训练场</h1>
+      <p>从编码和字节入门，按专题练习并记录解题进度。</p>
+      <div class="actions">
+        <a class="btn primary" href="#/challenges">浏览题目</a>
+        <a class="btn" href="#/learn">从零开始</a>
       </div>
     </div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-top:18px">
-      ${[[CH.length,"题目总数"],[total,"总分"],[st.solved||0,"已完成"],
-         [pts,"已得分"],[st.clean||0,"独立解出"]].map(([v,l])=>
-        `<div class="card" style="padding:12px 14px;text-align:center">
-          <div style="font-size:1.5rem;font-weight:700;color:var(--acc)">${v}</div>
-          <div class="tiny muted">${l}</div></div>`).join("")}
+    <div class="hero-mark" aria-hidden="true"><img src="__LOGO__" alt=""></div>
+  </section>
+  <section class="card pad section">
+    <div class="section-head"><h2>学习进度</h2><span class="tiny muted">${st.percent||0}%</span></div>
+    <div class="bar" aria-hidden="true"><i style="width:${st.percent||0}%"></i></div>
+    <div class="metric-grid">
+      ${[[CH.length,"总题数"],[st.solved||0,"已完成"],[st.clean||0,"独立解出"],
+         [pts+" / "+total,"已得分"]].map(([v,l])=>
+        `<div class="metric"><strong>${v}</strong><span class="tiny muted">${l}</span></div>`).join("")}
     </div>
-    <div class="row" style="margin-top:14px;gap:8px">
-      <div class="bar" style="flex:1"><i style="width:${st.percent||0}%"></i></div>
-      <span class="tiny muted">${st.percent||0}%</span>
-    </div>
-    <div class="tiny muted" style="margin-top:10px">
-      进度保存在本机 <span class="mono">progress.json</span>，与 <span class="mono">python ctf.py submit</span> 共用；
-      <b style="color:var(--txt)">只有提交正确的 flag 才会记为完成</b>，看答案不计分。
-    </div>
-  </div>
+  </section>
 
-  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(290px,1fr));margin-bottom:14px">
-    <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+  <div class="grid section overview-grid">
+    <div class="card pad">
+      <div class="section-head">
         <h2>分类进度</h2><a class="tiny" href="#/challenges">全部题目 →</a></div>
+      <div class="category-grid">
       ${cats.map(({cat,list,d})=>`
-        <div style="margin:9px 0">
+        <a class="category-tile" href="#/challenges/${encodeURIComponent(cat.k)}">
           <div class="row tiny" style="justify-content:space-between">
-            <span>${cat.icon} ${esc(cat.cn)}</span><span class="muted">${d}/${list.length}</span></div>
-          <div class="bar" style="margin-top:4px"><i style="width:${list.length?d*100/list.length:0}%;
+            <span class="category-label" style="--cat:${cat.color}">${esc(cat.cn)}</span><span class="muted">${d}/${list.length}</span></div>
+          <div class="bar" aria-hidden="true"><i style="width:${list.length?d*100/list.length:0}%;
             background:${cat.color}"></i></div>
-        </div>`).join("")}
+        </a>`).join("")}
+      </div>
     </div>
-    <div class="card">
-      <h2 style="margin-bottom:10px">外部资源</h2>
+    <div class="card pad">
+      <div class="section-head"><h2>外部资源</h2><a class="tiny" href="#/resources">依赖详情 →</a></div>
       <div id="resMini" class="row" style="gap:14px"><span class="muted tiny">加载中…</span></div>
-      <div class="tiny muted" style="margin-top:12px;line-height:1.7">
-        cracking 分类的 4 道题使用 John the Ripper + rockyou 真实破解流程。
-      </div>
-      <div class="tiny muted tk-box" style="margin-top:12px;line-height:1.8;padding-top:12px;
+      <div class="tiny muted tk-box section" style="line-height:1.8;padding-top:12px;
            border-top:1px solid var(--line)"><span class="muted">探测工具箱…</span></div>
-      <div class="actions" style="margin-top:12px">
-        <a class="btn sm" href="#/resources">依赖详情</a>
-      </div>
     </div>
   </div>
 
-  <div class="card">
-    <div class="row" style="justify-content:space-between;margin-bottom:6px">
-      <h2>自洽性检查</h2>
-      <span class="tiny muted">运行每题「参考题解」核对题目本身，<b style="color:var(--txt)">不影响你的进度</b></span></div>
+  <div class="card pad section">
+    <div class="section-head"><h2>实验管理</h2><div class="actions">
+      <button class="btn sm" id="btnGenAll">领取全部题目</button>
+      <button class="btn sm" id="btnCheckAll">自洽性检查</button>
+      <button class="btn ghost sm" id="btnReset">重置进度</button>
+    </div></div>
     <div id="queue" class="tiny muted">点击「自洽性检查」开始，或前往题面页单独检查。</div>
   </div>`;
   renderResMini();
@@ -633,63 +691,84 @@ function renderResMini(){
 }
 
 /* ---------------- 题目库 ---------------- */
-let F={cat:"all",diff:"",q:"",sort:"def"};
+const DEFAULT_FILTERS={cat:"all",diff:"",q:"",sort:"def",status:""};
+let F={...DEFAULT_FILTERS};
 function viewList(){
   setNav("ch");$("#crumb").textContent="题目库";
   $("#view").innerHTML=`
-    <div class="row" style="margin-bottom:10px">
+    <header class="page-heading"><h1>题目库</h1><p>按方向、难度或考点查找练习。</p></header>
+    <section class="card pad catalog-filters" aria-label="筛选题目">
+    <div class="row">
       <div class="search"><span class="ic">⌕</span>
-        <input id="Q" placeholder="搜索题目 / 考点 / 分类…" value="${esc(F.q)}"></div>
-      <select class="sel" id="SORT">
+        <input id="Q" type="search" aria-label="搜索题目" placeholder="搜索题目、考点或分类" value="${esc(F.q)}"></div>
+      <select class="sel" id="SORT" aria-label="排序">
         <option value="def">默认排序</option><option value="pup">分值 ↑</option>
         <option value="pdn">分值 ↓</option><option value="name">名称</option></select>
-      <select class="sel" id="DIFF"><option value="">全部难度</option>
+      <select class="sel" id="DIFF" aria-label="难度"><option value="">全部难度</option>
         ${["入门","简单","中等","困难","专家"].map(d=>`<option>${d}</option>`).join("")}</select>
+      <select class="sel" id="STATE" aria-label="完成状态"><option value="">全部状态</option>
+        <option value="todo">未完成</option><option value="done">已完成</option></select>
     </div>
-    <div class="row" id="CATS" style="margin-bottom:14px;gap:6px"></div>
+    <div class="row" id="CATS" style="margin-top:14px;gap:6px"></div>
+    <div class="section-head"><span class="tiny muted" role="status" id="MATCHCOUNT"></span>
+      <button class="btn sm ghost" id="FILTERRESET">清除筛选</button></div>
+    </section>
     <div class="cards" id="GRID"></div>`;
-  $("#SORT").value=F.sort;$("#DIFF").value=F.diff;
-  $("#Q").oninput=debounce(e=>{F.q=e.target.value;renderGrid();},120);
+  $("#SORT").value=F.sort;$("#DIFF").value=F.diff;$("#STATE").value=F.status;
+  $("#Q").oninput=e=>{F.q=e.target.value;renderGrid();};
   $("#SORT").onchange=e=>{F.sort=e.target.value;renderGrid();};
   $("#DIFF").onchange=e=>{F.diff=e.target.value;renderGrid();};
+  $("#STATE").onchange=e=>{F.status=e.target.value;renderGrid();};
+  $("#FILTERRESET").onclick=()=>{
+    F={...DEFAULT_FILTERS};
+    history.replaceState(null,"","#/challenges");
+    viewList();
+    $("#Q").focus();
+  };
   const cw=$("#CATS");
   const mk=(k,label)=>{const b=document.createElement("button");
     b.className="chip"+(F.cat===k?" on":"");b.textContent=label;b.dataset.k=k;
-    b.onclick=()=>{F.cat=k;$$("#CATS .chip").forEach(x=>x.classList.toggle("on",x===b));renderGrid();};
+    b.setAttribute("aria-pressed",F.cat===k);
+    b.onclick=()=>{
+      location.hash=k==="all"?"#/challenges":"#/challenges/"+encodeURIComponent(k);
+    };
     cw.appendChild(b);};
   mk("all",`全部 (${CH.length})`);
   CATS.forEach(cat=>{const n=CH.filter(c=>c.category===cat.k).length;
-    if(n)mk(cat.k,`${cat.icon} ${cat.cn} (${n})`);});
+    if(n)mk(cat.k,`${cat.cn} (${n})`);});
   renderGrid();
 }
 function renderGrid(){
   const s=doneSet();const q=F.q.trim().toLowerCase();
   let list=CH.filter(c=>(F.cat==="all"||c.category===F.cat)
     &&(!F.diff||c.difficulty===F.diff)
-    &&(!q||`${c.name} ${c.technique} ${c.description} ${c.category_cn} ${c.difficulty} ${c.points}`
+    &&(!F.status||s.has(c.name)===(F.status==="done"))
+    &&(!q||`${c.name} ${c.task.title} ${c.technique} ${c.description} ${c.category_cn} ${c.difficulty} ${c.points}`
         .toLowerCase().includes(q)));
   if(F.sort==="pup")list=[...list].sort((a,b)=>a.points-b.points);
   else if(F.sort==="pdn")list=[...list].sort((a,b)=>b.points-a.points);
   else if(F.sort==="name")list=[...list].sort((a,b)=>a.name.localeCompare(b.name));
   const g=$("#GRID");
+  $("#MATCHCOUNT").textContent=list.length+" 道题目";
+  $("#FILTERRESET").hidden=Object.keys(DEFAULT_FILTERS).every(key=>F[key]===DEFAULT_FILTERS[key]);
   if(!list.length){g.innerHTML='<div class="empty" style="grid-column:1/-1"><div class="big">🔍</div>'
     +'没有匹配的题目<div class="tiny" style="margin-top:6px">试试清空搜索或切换分类</div></div>';return;}
   g.innerHTML=list.map(c=>`<a class="cc ${s.has(c.name)?"done":""}" href="#/c/${c.name}"
       style="--cat:${colorOf(c.category)}">
-    <div class="hd"><span class="nm">${esc(c.name)}</span><span class="pt">${c.points}</span></div>
+    <div class="hd"><span class="nm">${esc(c.task.title)}</span><span class="pt">${c.points} 分</span></div>
     <div class="row tiny" style="gap:6px">
       <span class="tag t-${c.difficulty}">${c.difficulty}</span>
-      <span class="muted">${esc(c.category_cn)}</span>
+      <span class="muted category-label">${esc(c.category_cn)}</span>
       ${c.ready?"":'<span class="tag t-dim">未生成</span>'}
     </div>
     <div class="tech">${esc(c.technique)}</div>
     <div class="ft"><span>${c.hints_count} 条提示</span>
-      <span style="margin-left:auto">打开题面 →</span></div>
+      <span aria-hidden="true">→</span></div>
   </a>`).join("");
 }
 
 /* ---------------- 题面页 ---------------- */
-function viewChallenge(name){
+function viewChallenge(name, focusScript=false){
   setNav("ch");
   const c=CH.find(x=>x.name===name);
   if(!c){$("#view").innerHTML='<div class="empty"><div class="big">404</div>题目不存在</div>';return;}
@@ -702,74 +781,67 @@ function viewChallenge(name){
   const prev=oi>0?order[oi-1]:null, next=oi>=0&&oi<order.length-1?order[oi+1]:null;
   const rec=recOf(name);
   $("#view").innerHTML=`
-  <div class="card pad" style="margin-bottom:14px">
+  <header class="card pad challenge-header">
     <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px">
       <div style="min-width:0">
-        <h1 style="font-size:1.32rem;margin-bottom:6px">${esc(c.name)}</h1>
-        <div class="row tiny" style="gap:8px">
-          <span class="tag t-${c.difficulty}">${c.difficulty}</span>
+        <h1>${esc(c.task.title)}</h1>
+        <div class="row tiny challenge-meta">
+          <span class="tag t-${esc(c.difficulty)}">${esc(c.difficulty)}</span>
           <span class="muted">${esc(c.category_cn)}</span>
           <span style="color:var(--acc2);font-weight:700">${c.points} 分</span>
-          <span class="muted">限时 ${c.timeout}s</span>
+          ${c.task.title!==c.name?`<span class="mono muted">${esc(c.name)}</span>`:""}
           ${c.requires.length?`<span class="muted">依赖: ${c.requires.map(esc).join(", ")}</span>`:""}
         </div>
       </div>
-      <div id="STATUSCHIP" style="white-space:nowrap">${statusChip(name)}</div>
+      <div class="row" style="white-space:nowrap">
+        <span id="STATUSCHIP">${statusChip(name)}</span>
+        <button id="JUMPFLAG" class="btn sm challenge-submit-jump">提交 Flag ↓</button>
+      </div>
     </div>
     <div class="tiny muted" style="margin-top:8px">考点: ${esc(c.technique)}</div>
-  </div>
+  </header>
 
-  <div class="card pad" id="SUBMITCARD" style="margin-bottom:14px">
-    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:16px">
-      <div style="flex:1 1 320px;min-width:260px">
-        <h2 style="margin-bottom:4px">提交 flag</h2>
-        <div class="tiny muted" style="line-height:1.7">
-          算出 <span class="mono">flag{...}</span> 后填进来；<b style="color:var(--txt)">提交正确才算完成本题</b>。
-          格式严格匹配（大小写敏感，全角括号会自动纠正）。
-        </div>
-        <div class="row" style="margin-top:10px;gap:8px;flex-wrap:nowrap">
+  <aside class="card pad challenge-submit" id="SUBMITCARD">
+        <h2><label for="flagIn">提交 Flag</label></h2>
+        <div class="row challenge-submit-row">
           <input type="text" id="flagIn" class="flagin" placeholder="flag{...}"
                  autocomplete="off" autocapitalize="off" spellcheck="false">
           <button class="btn primary" id="bSubmit">提交</button>
         </div>
-        <div id="SUBMITMSG" class="tiny" style="margin-top:8px;min-height:1.2em"></div>
-      </div>
-      <div style="min-width:168px;text-align:right;line-height:1.9" id="SUBMITSTATBOX">
-        <div class="tiny muted">本题状态</div>
+        <div id="SUBMITMSG" class="tiny" role="status" style="margin-top:8px"></div>
+      <div class="challenge-submit-info" id="SUBMITSTATBOX">
         <div class="tiny" style="color:${rec.solved?'var(--ok)':'var(--txt)'};font-weight:600">${rec.solved
           ? (rec.peeked?'已完成 · 看过答案':'已完成') : '未完成'}</div>
         <div class="tiny muted" style="margin-top:2px">提交次数 <b style="color:var(--txt)">${rec.attempts||0}</b></div>
         ${rec.solved_at?`<div class="tiny muted">完成于 ${esc(rec.solved_at)}</div>`:""}
       </div>
-    </div>
-  </div>
+  </aside>
 
-  <div class="tabs" id="TABS">
+  <div class="challenge-layout" id="CHALLENGE_LAYOUT"><div>
+  <div class="tabs" id="TABS" role="tablist" aria-label="题目详情">
     <button data-t="desc" class="on">题目</button>
     <button data-t="knowledge">本题知识点</button>
     <button data-t="hints">提示 (${c.hints_count})</button>
     <button data-t="wu">题解</button>
+    ${c.server||c.oracle?'<button data-t="instance">实验实例</button>':""}
     <button data-t="run">自检</button>
   </div>
 
   <div class="pane on" id="P-desc">
-    <div class="card pad" style="line-height:1.85;font-size:.95rem">${esc(c.description)}</div>
-    <div class="card pad" style="margin-top:12px">🌱 第一次接触？先点击“本题知识点”，理解原理后再处理下方附件。</div>
-    <div class="actions" style="margin-top:14px">
-      <button class="btn" id="bGen">📥 复制到 dist/</button>
-      <button class="btn" id="bHint">💡 看提示</button>
-      <button class="btn" id="bCheck">🔍 自检本题</button>
-      <button class="btn ghost" id="bGiveUp">🔓 放弃并看答案</button>
+    <div class="card pad">
+      <h2>解题目标</h2>
+      <p style="margin-top:8px">${esc(c.task.goal)}</p>
+      <div class="goal"><h3>提交内容</h3><p>${esc(c.task.submission)}</p></div>
+      <button class="btn sm" id="bHint">看提示</button>
     </div>
-    <div class="res" id="R"></div>
 
-    <div class="card pad" id="MATERIAL" style="margin-top:14px">
-      <div class="row" style="justify-content:space-between;align-items:baseline;margin-bottom:4px">
+    <div class="card pad materials section" id="MATERIAL">
+      <div class="section-head">
         <h2>题目材料</h2>
-        <span class="tiny muted" id="MATMETA"></span>
+        <button class="btn sm" id="bGen">复制到本地 dist/</button>
       </div>
-      <div class="tiny muted" style="margin-bottom:10px">
-        材料已随题目直接展开在本页，无需另开窗口或去别的站点。
+      <div style="margin-bottom:9px">
+        <span class="tiny muted" id="MATMETA"></span>
       </div>
       <div id="MATBODY"><div class="row tiny muted"><span class="spin"></span> 加载材料…</div></div>
     </div>
@@ -777,8 +849,8 @@ function viewChallenge(name){
 
   <div class="pane" id="P-knowledge">
     <div class="card pad">${md(c.knowledge.markdown)}
-      <div class="actions"><a class="btn" href="#/learn">基础知识与学习路线</a>
-      ${TK&&TK.ok?`<a class="btn primary" target="_blank" rel="noopener" href="${esc(TK.url)}/#/t/${esc(c.knowledge.tool)}">打开相关工具</a>`:'<span class="tiny muted">启动工具箱：python ctf.py toolkit</span>'}</div>
+      ${toolLinks(c)}
+      <div class="actions"><a class="btn" href="#/learn">学习路线</a></div>
     </div>
   </div>
   <div class="pane" id="P-hints">
@@ -791,18 +863,20 @@ function viewChallenge(name){
     </div>
   </div>
 
-  <div class="pane" id="P-wu"><div class="card" id="WU"><span class="muted">加载题解…</span></div></div>
+  <div class="pane" id="P-wu">
+    <div class="card pad">${toolLinks(c)}
+      <div class="actions section"><button class="btn" id="bWriteup">展开参考题解</button>
+        <button class="btn ghost" id="bGiveUp">查看标准答案</button></div>
+      <div id="WU" class="section"></div>
+      <div id="R-ANSWER" class="section"></div>
+    </div>
+  </div>
+  <div class="pane" id="P-instance"><div class="card pad" id="SERVERCARD"></div></div>
 
   <div class="pane" id="P-run">
     <div class="card pad" style="margin-bottom:12px">
       <h2 style="margin-bottom:6px">验证参考题解</h2>
-      <div class="tiny muted" style="line-height:1.85">
-        「验证」只确认题目材料与参考题解自洽，<b style="color:var(--txt)">与你的做题进度无关</b>：<br>
-        ① 把 <span class="mono">src/</span> 附件复制到实例目录
-        <span class="mono">instances/verify/${esc(c.name)}/</span><br>
-        ② 在该目录运行参考题解 <span class="mono">solution/solve.py</span><br>
-        ③ 从输出提取 <span class="mono">flag{...}</span> 并与标准答案逐字比对
-      </div>
+      <p class="tiny muted">在单独的实例目录运行参考脚本并比对结果。做题进度由「提交 Flag」记录。</p>
       <div class="actions" style="margin-top:14px">
         <button class="btn primary" id="bRun">▶ 开始验证</button>
         <label class="row tiny" style="gap:6px;cursor:pointer">
@@ -814,13 +888,13 @@ function viewChallenge(name){
       <div id="VERIFY"></div>
       <div id="SCRIPTBOX"></div>
     </div>
-    <div class="card pad" id="SERVERCARD"></div>
-  </div>
+  </div></div></div>
 
   <div class="row" style="justify-content:space-between;margin-top:18px">
     <div>${prev?`<a class="btn sm" href="#/c/${prev.name}">← ${esc(prev.name)}</a>`:""}</div>
     <div>${next?`<a class="btn sm" href="#/c/${next.name}">${esc(next.name)} →</a>`:""}</div>
   </div>`;
+  $("#CHALLENGE_LAYOUT").append($("#SUBMITCARD"));
 
   /* ---- 提交 flag：本题「完成」的唯一入口 ---- */
   const inp=$("#flagIn"), msg=$("#SUBMITMSG"), sbtn=$("#bSubmit");
@@ -873,21 +947,51 @@ function viewChallenge(name){
     try{
       const r=await apiPost("/api/giveup/"+name);
       PG=r.progress||PG;paintProgress();
-      const box=$("#R");box.className="res on";box.style.display="block";
+      const box=$("#R-ANSWER");if(!box)return;
       box.innerHTML='<div class="hd"><span class="verdict ok">🔓 '+esc(r.flag)+'</span></div>'
         +'<div class="tiny muted">已标记「看过答案」——把它填到上方提交框即可记为完成。</div>';
       paintSubmit();
     }catch(e){toast("读取失败: "+e.message);}
   };
 
-  $$("#TABS button").forEach(b=>b.onclick=()=>{
-    $$("#TABS button").forEach(x=>x.classList.toggle("on",x===b));
-    $$(".pane").forEach(p=>p.classList.toggle("on",p.id==="P-"+b.dataset.t));
-    if(b.dataset.t==="wu")loadWu();
-    if(b.dataset.t==="hints")loadHints();
+  const tabButtons=$$("#TABS button");
+  function selectTab(button){
+    tabButtons.forEach(tab=>{
+      const selected=tab===button;
+      tab.classList.toggle("on",selected);
+      tab.setAttribute("aria-selected",selected);
+      tab.tabIndex=selected?0:-1;
+      document.getElementById(tab.getAttribute("aria-controls")).classList.toggle("on",selected);
+    });
+    if(button.dataset.t==="hints")loadHints();
+  }
+  tabButtons.forEach((tab,index)=>{
+    const panel=document.getElementById("P-"+tab.dataset.t);
+    tab.id="TAB-"+tab.dataset.t;
+    tab.setAttribute("role","tab");
+    tab.setAttribute("aria-controls",panel.id);
+    panel.setAttribute("role","tabpanel");
+    panel.setAttribute("aria-labelledby",tab.id);
+    tab.onclick=()=>selectTab(tab);
+    tab.onkeydown=event=>{
+      const last=tabButtons.length-1;
+      const destinations={ArrowLeft:index===0?last:index-1,ArrowRight:index===last?0:index+1,Home:0,End:last};
+      if(!Object.hasOwn(destinations,event.key))return;
+      event.preventDefault();
+      tabButtons[destinations[event.key]].focus();
+      selectTab(tabButtons[destinations[event.key]]);
+    };
   });
-  $("#bHint").onclick=()=>$('#TABS [data-t="hints"]').click();
-  $("#bCheck").onclick=()=>$('#TABS [data-t="run"]').click();
+  selectTab(tabButtons[0]);
+  $("#bHint").onclick=()=>{
+    const tab=$('#TABS [data-t="hints"]');
+    selectTab(tab);
+    tab.focus();
+  };
+  $("#JUMPFLAG").onclick=()=>{
+    $("#SUBMITCARD").scrollIntoView({block:"start"});
+    $("#flagIn").focus({preventScroll:true});
+  };
 
   /* ---- 验证: 展示完整过程 (实例目录 / 命令 / 输出 / 比对) ---- */
   let lastInst=null;
@@ -913,7 +1017,7 @@ function viewChallenge(name){
       const out=r.stdout||"",err=r.stderr||"";
       const pass=r.pass;
       box.innerHTML='<div class="vres '+(pass?"ok":"bad")+'">'
-          +'<span class="vbadge">'+(pass?"✔ PASS":"✘ "+(r.flag?"FAIL":"NO FLAG"))+'</span>'
+          +'<span class="vbadge">'+(pass?"✔ PASS":"✘ "+(r.has_flag?"FAIL":"NO FLAG"))+'</span>'
           +'<span class="tiny">耗时 '+r.seconds+'s · 实例'+(r.kept?"已保留":"已清理")+'</span></div>'
         +'<div class="steps2">'+rows+'</div>'
         +((out||err)?'<details class="io" open><summary>脚本输出 (stdout '+out.length+'B / stderr '+err.length+'B)</summary>'
@@ -1002,7 +1106,11 @@ function viewChallenge(name){
     catch(err){toast("复制失败: "+err.message);}
     finally{if(btn)btn.disabled=false;}
   }
-  $("#bGen").onclick=e=>gen(e.target);
+  let protectedMaterials=false;
+  $("#bGen").onclick=e=>{
+    if(protectedMaterials&&!confirm("本地目录包含运行所需的完整脚本。阅读其中的答案常量会剧透，建议只运行验证器或实验服务。继续复制？"))return;
+    gen(e.currentTarget);
+  };
 
   /* ---- 题目材料：直接内联展开，不用另开窗口 ---- */
   async function loadMaterial(){
@@ -1014,6 +1122,7 @@ function viewChallenge(name){
       return;
     }
     const files=r.files||[];
+    protectedMaterials=files.some(f=>f.protected);
     if(!files.length){
       body.innerHTML='<span class="muted tiny">本题没有附件 —— 描述即全部信息。</span>';
       meta.textContent="";return;
@@ -1021,6 +1130,13 @@ function viewChallenge(name){
     meta.innerHTML=esc(r.dir)+' · '+files.length+' 个文件'
       +(r.gen?' · <span style="color:var(--ok)">已复制到 dist/</span>':'');
     body.innerHTML=files.map((f,i)=>{
+      if(f.protected){
+        const use=f.name==="server.py"
+          ?"从「实验实例」启动服务。"
+          :"复制到本地后运行验证器，按终端提示检查结果。";
+        return '<div class="mat"><div class="mat-hd"><b class="mono">'+esc(f.name)+'</b></div>'
+          +'<p class="tiny muted">脚本含标准答案，网页已隐藏源码。'+use+'</p></div>';
+      }
       const url='/api/download/'+encodeURIComponent(name)+'/'+encodeURIComponent(f.name);
       const dl='<a class="copy" href="'+url+'" download>下载</a>';
       const head='<div class="mat-hd"><b class="mono">'+esc(f.name)+'</b>'
@@ -1063,12 +1179,24 @@ function viewChallenge(name){
 
   let wuLoaded=false;
   async function loadWu(){
-    if(wuLoaded)return;wuLoaded=true;
-    const r=await apiGet("/api/writeup/"+name);
-    $("#WU").innerHTML=r.writeup?md(r.writeup):'<span class="muted">暂无题解</span>';
+    if(wuLoaded)return;
+    const button=$("#bWriteup"), box=$("#WU");
+    button.disabled=true;
+    try{
+      const r=await apiGet("/api/writeup/"+name);
+      box.innerHTML=r.writeup?md(r.writeup):'<span class="muted">暂无题解</span>';
+      wuLoaded=true;
+      button.hidden=true;
+    }catch(e){toast("加载题解失败："+e.message);}
+    finally{button.disabled=false;}
   }
+  $("#bWriteup").onclick=loadWu;
 
   loadMaterial();
+  if(focusScript){
+    $('#TABS [data-t="run"]').click();
+    $("#bScript").focus();
+  }
 }
 
 /* ---------------- 资源页 ---------------- */
@@ -1076,6 +1204,7 @@ async function viewRes(){
   setNav("res");$("#crumb").textContent="资源探测";
   $("#view").innerHTML='<div class="empty"><span class="spin"></span> 探测中…</div>';
   try{RES=await apiGet("/api/resources");}catch(e){}
+  if(!location.hash.startsWith("#/resources"))return;
   const r=RES||{};
   const rows=[
     ["John the Ripper", r.john, r.john?r.john.version:"", r.john?r.john.exe:""],
@@ -1087,7 +1216,7 @@ async function viewRes(){
   const deps=CH.filter(c=>c.requires.length);
   $("#view").innerHTML=`
     <div class="card pad" style="margin-bottom:14px">
-      <h1 style="font-size:1.2rem;margin-bottom:4px">🩺 外部资源</h1>
+      <h1 style="font-size:1.35rem;margin-bottom:4px">外部资源</h1>
       <div class="tiny muted">由 <span class="mono">python ctf.py doctor</span> 扫描并缓存
         (${esc(r.scanned_at||"未扫描")}) · 扫描根: ${(r.roots||[]).map(esc).join(", ")||"—"}</div>
       <div style="overflow-x:auto;margin-top:14px"><table class="tb">
@@ -1144,8 +1273,18 @@ async function viewLearn(){
 function route(){
   const h=location.hash.replace(/^#/,"")||"/";
   if(h==="/learn"){viewLearn();return;}
-  if(h.startsWith("/c/")){viewChallenge(decodeURIComponent(h.slice(3)));return;}
-  if(h.startsWith("/challenges")){viewList();return;}
+  if(h.startsWith("/c/")){
+    const [name, destination]=h.slice(3).split("/");
+    viewChallenge(name,destination==="script");
+    if(!destination)window.scrollTo({top:0});
+    return;
+  }
+  if(h==="/challenges"||h.startsWith("/challenges/")){
+    const category=h.split("/")[2];
+    F.cat=CIB[category]?category:"all";
+    viewList();
+    return;
+  }
   if(h.startsWith("/resources")){viewRes();return;}
   viewHome();
   window.scrollTo({top:0});
@@ -1157,7 +1296,7 @@ async function boot(){
     const d=await apiGet("/api/index");
     CH=d.challenges;
     (d.cats||[]).forEach(c=>{CATS.push(c);CIB[c.k]=c;});
-    const bv=$("#brandVer");if(bv)bv.textContent="v"+(d.version||"?");
+    const bv=$("#brandVer");if(bv)bv.textContent="V"+(d.version||"?");
   }catch(e){
     $("#view").innerHTML='<div class="empty"><div class="big">⚠</div>无法加载题目索引<br>'
       +'<span class="tiny">'+esc(e.message)+'</span></div>';return;
@@ -1179,7 +1318,7 @@ boot();
 </html>
 """
 
-PAGE = PAGE_RAW.replace("__CSS__", BASE_CSS).replace("__JS__", JS_HELPERS)
+PAGE = PAGE_RAW.replace("__CSS__", BASE_CSS).replace("__JS__", JS_HELPERS).replace("__LOGO__", LOGO_URL)
 
 
 def serve(port=8787, quiet=False, toolkit_port=None):

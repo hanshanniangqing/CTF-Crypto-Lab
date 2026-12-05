@@ -44,7 +44,7 @@ from ui import UI  # noqa: E402
 
 INDEX_PATH = LAB / "challenges" / "index.json"
 
-VERSION = "CTF Crypto Lab v3.2"
+VERSION = "CTF Crypto Lab V4"
 
 CATEGORY_ORDER = ["classical", "symmetric", "stream", "rsa", "pubkey", "hash", "lattice", "cracking"]
 CATEGORY_CN = {

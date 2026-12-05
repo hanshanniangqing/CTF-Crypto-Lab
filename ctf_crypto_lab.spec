@@ -43,6 +43,7 @@ datas.append((str(LAB / "lib" / "ctfk.py"), "lib"))
 datas.append((str(LAB / "lib" / "ui.py"), "lib"))
 datas.append((str(LAB / "lib" / "webbase.py"), "lib"))
 add_dir(LAB / "lib" / "data", "lib/data")
+datas.append((str(LAB / "yihan.png"), "."))
 # 外部资源探测
 datas.append((str(LAB / "tools" / "resources.py"), "tools"))
 # 文档

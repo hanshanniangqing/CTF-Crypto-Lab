@@ -1,9 +1,15 @@
-# CTF Crypto Lab v3.2
+# CTF Crypto Lab V4
 
 > 一个开箱即用的**密码学方向 CTF 训练场**：52 道题、44 个工具的密码工具箱、两套本地 Web 界面，全部离线运行。
 
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
+![challenges](https://img.shields.io/badge/%E9%A2%98%E5%BA%93-52%20%E9%A2%98-22d3ee)
+![tools](https://img.shields.io/badge/%E5%B7%A5%E5%85%B7%E7%AE%B1-44%20%E4%B8%AA-a78bfa)
+
+**下载**：[GitCode Releases](https://gitcode.com/2401_88644935/CTF-Crypto-Lab/releases) · [GitHub Releases](https://github.com/hanshanniangqing/CTF-Crypto-Lab/releases)
+
+**仓库**：[GitCode](https://gitcode.com/2401_88644935/CTF-Crypto-Lab)（主） · [GitHub](https://github.com/hanshanniangqing/CTF-Crypto-Lab)（镜像）
 
 ## 特性
 
@@ -12,7 +18,7 @@
 - **两个 Web 界面**（纯标准库，无前端构建）：
   - **题目站** `:8787`：概览仪表盘、题目库（搜索/筛选/排序）、**完整题面页**（提交 flag、描述、题目材料内联展开、分步提示、题解、自检）、资源依赖页。
   - **密码工具箱** `:8788`：44 个表单化工具，结果带推导信息，可一键复制。
-- **可观察的验证**：点「验证」会展示全过程——实例目录、真实运行命令、脚本 stdout/stderr、flag 提取与逐字比对；可勾选「保留实例」查看现场，也能直接查看参考脚本（带剧透确认）。
+- **可观察的自检**：点「自检」会展示全过程——实例目录、真实运行命令、脚本 stdout/stderr、flag 提取与逐字比对；可勾选「保留实例」查看现场，也能直接查看参考脚本（带剧透确认）。自检只核对题目材料，不计入做题进度。
 - **真实服务实例**：5 道服务型题目可一键启动本地服务，自动分配端口、显示 READY 与连接命令，用完即停。
 - **真实破解链路**：cracking 分类接入本机 John the Ripper + rockyou（自动探测，可选），走 `zip2john → john → 还原口令` 的真实流程。
 - **提交式判题**：每题都要把算出的 `flag{...}` 填进提交框（或 `python ctf.py submit <题目>`），
@@ -37,7 +43,7 @@
 
 ### 方式一：免安装包（Windows，推荐给做题者）
 
-免安装发行包可在 [Releases](https://github.com/hanshanniangqing/CTF-Crypto-Lab/releases) 中查看。源码开源包请使用下面的“方式二”。免安装包解压到任意可写目录后双击：
+免安装包在 Releases 里提供（[GitCode](https://gitcode.com/2401_88644935/CTF-Crypto-Lab/releases) · [GitHub](https://github.com/hanshanniangqing/CTF-Crypto-Lab/releases)），文件名 `CTF-Crypto-Lab-V4-win64.zip`，约 26 MB。源码包请用下面的“方式二”。免安装包解压到任意可写目录后双击：
 
 - `启动题目站.bat` → 浏览器打开题目站
 - `启动工具箱.bat` → 浏览器打开密码工具箱
@@ -45,14 +51,15 @@
 
 无需安装 Python。关闭黑色控制台窗口即停止服务。
 
-### 方式二：从源码运行（v3.2 开源包）
+### 方式二：从源码运行（V4 开源包）
 
-解压 `CTF-Crypto-Lab-v3.2-开源.zip` 后进入包内目录，先安装 Python 3.10+，再执行 `python -m pip install -r requirements.txt`。安装依赖后可双击 `启动(源码).bat`，或使用下面的命令。
+解压 `CTF-Crypto-Lab-V4-开源.zip` 后进入包内目录，先安装 Python 3.10+，再执行 `python -m pip install -r requirements.txt`。安装依赖后可双击 `启动(源码).bat`，或使用下面的命令。
 
 开源包包含完整题目材料、源码、题解与 MIT 许可证；不包含 Python 运行环境、个人进度、外部 John/rockyou 资源。
 
 ```bash
-git clone https://github.com/hanshanniangqing/CTF-Crypto-Lab.git && cd CTF-Crypto-Lab
+git clone https://gitcode.com/2401_88644935/CTF-Crypto-Lab.git   # GitHub 镜像: 把域名换成 github.com/hanshanniangqing
+cd CTF-Crypto-Lab
 pip install -r requirements.txt        # pycryptodome 必需; rich/sympy 强烈推荐
 
 python ctf.py                          # 交互式菜单
@@ -275,8 +282,8 @@ CTF-Crypto-Lab/
 
 ```bash
 python scripts/build_source_release.py
-# → release/CTF-Crypto-Lab-v3.2-开源.zip
-# → release/CTF-Crypto-Lab-v3.2-开源.zip.sha256
+# → release/CTF-Crypto-Lab-V4-开源.zip
+# → release/CTF-Crypto-Lab-V4-开源.zip.sha256
 ```
 
 包内排除 Git 历史、Python 缓存、外部资源路径缓存、个人进度、运行实例与构建产物。题目自带的 SSH 私钥、碰撞样本和加密压缩包属于练习附件，会保留。
@@ -287,7 +294,7 @@ python scripts/build_source_release.py
 pip install -r requirements.txt -r requirements-dev.txt
 python scripts/build_release.py
 # → build_dist/CTF-Crypto-Lab/           可直接双击的目录
-# → release/CTF-Crypto-Lab-v3.2-win64.zip
+# → release/CTF-Crypto-Lab-V4-win64.zip
 ```
 
 打包版内置 Python 与依赖，目标机器无需安装任何环境；程序会以自身充当解释器运行题目脚本（`--run-py`）。

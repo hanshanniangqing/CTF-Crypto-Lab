@@ -7,8 +7,10 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -53,6 +55,21 @@ class LearningTests(unittest.TestCase):
             with self.subTest(fn=fn.__name__), self.assertRaises(ValueError):
                 fn(f)
 
+    def test_conversion_and_digest_workflows(self):
+        self.assertEqual(B.bytes_tool({"radix": "16", "data": "0X48:69"})["result"], "Hi")
+        self.assertEqual(B.bytes_tool({"radix": "2", "data": " 0100100001101001\n"})["result"], "Hi")
+        self.assertEqual(T.t_base({"mode": "enc", "data": " A\n"})["result"], "IEEK")
+        self.assertEqual(T.t_base({"data": "S G\nVsbG8"})["result"], "Hello")
+        for bad in ("SGVsbG8!!!", "SGVsbG8==", "SGV=sbG8"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                T.t_base({"data": bad})
+        self.assertEqual(T.t_url({"data": "A+B%2BC"})["result"], "A+B+C")
+        self.assertEqual(T.t_url({"data": "A+B%2BC", "variant": "form"})["result"], "A B+C")
+        self.assertEqual(T.t_nt({"op": "mod", "a": "73, 106\n-1", "b": "71"})["result"], "2 35 70")
+        hash_fields = T.EXAMPLES["hash"]
+        self.assertIn(("摘要校验", "匹配"), T.t_hash(hash_fields)["extras"])
+        self.assertIn(("摘要校验", "不匹配"), T.t_hash({**hash_fields, "data": "hello\n"})["extras"])
+
     def test_examples(self):
         for name, fields in T.EXAMPLES.items():
             with self.subTest(tool=name):
@@ -68,6 +85,11 @@ class LearningTests(unittest.TestCase):
             def get(path):
                 with opener.open(url+path) as r:
                     return json.load(r)
+            def post(path, body=None):
+                request = urllib.request.Request(url + path, data=json.dumps(body).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                with opener.open(request) as response:
+                    return json.load(response)
             try:
                 if handler is W.Handler:
                     challenges=get('/api/index')['challenges']
@@ -79,6 +101,46 @@ class LearningTests(unittest.TestCase):
                     self.assertEqual(sum(bool(c['beginner_order']) for c in challenges),8)
                     self.assertIn('先记住四件事',get('/api/learn')['markdown'])
                     self.assertTrue(get('/api/material/intro-hex')['files'])
+                    collision = get('/api/material/md5-collision')['files']
+                    self.assertTrue(any(f.get("binary") for f in collision if f["name"].endswith(".bin")))
+                    index = W._index()
+                    for c in challenges:
+                        name = c["name"]
+                        flag = index[name]["flag"]
+                        self.assertNotIn(flag, json.dumps(c, ensure_ascii=False))
+                        self.assertNotIn(flag, get("/api/writeup/" + name)["writeup"])
+                        materials = get("/api/material/" + name)["files"]
+                        self.assertNotIn(flag, json.dumps(materials, ensure_ascii=False))
+                        for tool, _ in c["tools"]:
+                            self.assertIn(tool, {*T.TOOL_MAP, "script", "resources"})
+                        for item in materials:
+                            if item.get("protected"):
+                                with self.assertRaises(urllib.error.HTTPError) as err:
+                                    opener.open(url + "/api/download/" + name + "/" + item["name"])
+                                self.assertEqual(err.exception.code, 403)
+
+                    name = "intro-hex"
+                    flag = index[name]["flag"]
+                    result = {"flag": flag, "expected": flag, "pass": True, "stdout": flag,
+                              "stderr": flag, "steps": [{"detail": flag}]}
+                    with tempfile.TemporaryDirectory() as tmp, patch.object(W.PG, "PROGRESS_PATH", Path(tmp) / "progress.json"):
+                        with patch.object(W.INST, "run_reference_solution", return_value=result):
+                            verified = post("/api/verify/" + name, {})
+                        self.assertTrue(verified["pass"])
+                        self.assertTrue(verified["has_flag"])
+                        self.assertNotIn(flag, json.dumps(verified))
+                        self.assertFalse(W.PG.is_solved(name))
+                        self.assertFalse(post("/api/submit/" + name, {"flag": "flag{incorrect}"})["solved"])
+                        correct = post("/api/submit/" + name, {"flag": flag})
+                        self.assertEqual(correct["awarded"], index[name]["points"])
+                        self.assertEqual(post("/api/submit/" + name, {"flag": flag})["awarded"], 0)
+                        second = "intro-base64"
+                        shown = post("/api/giveup/" + second, {})
+                        self.assertTrue(shown["peeked"])
+                        self.assertFalse(shown["solved"])
+                        result = post("/api/submit/" + second, {"flag": index[second]["flag"]})
+                        self.assertTrue(result["solved"])
+                        self.assertEqual(result["progress"]["stats"]["clean"], 1)
                 else:
                     tools=get('/api/tools')['tools']
                     self.assertEqual(len(tools),44)
@@ -86,6 +148,10 @@ class LearningTests(unittest.TestCase):
                     req=urllib.request.Request(url+'/api/tool/xor-manual',data=json.dumps(T.EXAMPLES['xor-manual']).encode(),headers={'Content-Type':'application/json'})
                     with opener.open(req) as r:
                         self.assertEqual(json.load(r)['result'],'Hello')
+                    for malformed in ([], {"algo": "bogus"}, {"data": ["text"]}):
+                        with self.assertRaises(urllib.error.HTTPError) as err:
+                            post("/api/tool/hash", malformed)
+                        self.assertEqual(err.exception.code, 400)
             finally:
                 server.shutdown()
                 server.server_close()
